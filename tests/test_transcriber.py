@@ -1,0 +1,359 @@
+"""Tests copied from VoiceDeck for the parts Transcriber shares with it (no microphone, speakers, models or desktop windows needed)."""
+import numpy as np
+import pytest
+
+
+def test_voiceprint_features_shape():
+    from transcriber.voicematch import fbank
+    f = fbank((np.random.default_rng(0).standard_normal(16000) * 0.05).astype(np.float32))
+    assert f.shape == (98, 80) and abs(float(f.mean())) < 1e-3
+
+
+def test_microphone_list_on_linux(monkeypatch):
+    """Linux: every input PortAudio offers through ALSA, once each (the cards plus pulse / pipewire / default)."""
+    from transcriber import audio
+    monkeypatch.setattr(audio, "IS_WINDOWS", False)
+    apis = [{"name": "ALSA", "default_input_device": 3}]
+    devs = [dict(name="HDA Intel PCH: ALC892 Analog (hw:0,0)", hostapi=0, max_input_channels=2, default_samplerate=44100),
+            dict(name="HDA Intel PCH: HDMI 0 (hw:0,3)", hostapi=0, max_input_channels=0, default_samplerate=44100),
+            dict(name="USB Audio: - (hw:1,0)", hostapi=0, max_input_channels=1, default_samplerate=48000),
+            dict(name="pulse", hostapi=0, max_input_channels=32, default_samplerate=44100),
+            dict(name="default", hostapi=0, max_input_channels=32, default_samplerate=44100)]
+    monkeypatch.setattr(audio.sd, "query_hostapis", lambda *a: apis if not a else apis[a[0]])
+    monkeypatch.setattr(audio.sd, "query_devices", lambda *a, **k: devs if not a else devs[a[0]])
+    assert audio.list_input_devices() == ["default", "HDA Intel PCH: ALC892 Analog (hw:0,0)", "pulse", "USB Audio: - (hw:1,0)"]
+
+
+def test_microphone_list_matches_windows(monkeypatch):
+    from transcriber import audio
+    monkeypatch.setattr(audio, "IS_WINDOWS", True)                       # (the Windows rules, checked on any system)
+    apis = [{"name": "MME", "default_input_device": 0}, {"name": "Windows WASAPI", "default_input_device": 5},
+            {"name": "Windows WDM-KS", "default_input_device": 8}]
+    devs = [dict(name="Microsoft Sound Mapper - Input", hostapi=0, max_input_channels=2, default_samplerate=44100),
+            dict(name="Microphone Array (Realtek", hostapi=0, max_input_channels=2, default_samplerate=44100),
+            dict(name="Speakers", hostapi=1, max_input_channels=0, default_samplerate=48000),
+            dict(name="Headset (USB Audio)", hostapi=1, max_input_channels=1, default_samplerate=48000),
+            dict(name="Stereo Mix (Realtek HD Audio Stereo input)", hostapi=2, max_input_channels=2, default_samplerate=48000),
+            dict(name="Microphone Array (Realtek(R) Audio)", hostapi=1, max_input_channels=2, default_samplerate=48000),
+            dict(name="Line In (Realtek HD Audio Line input)", hostapi=2, max_input_channels=2, default_samplerate=44100),
+            dict(name="Microphone Array (Realtek(R) Audio)", hostapi=2, max_input_channels=2, default_samplerate=48000),
+            dict(name="Microphone Array (Realtek(R) Audio)", hostapi=2, max_input_channels=2, default_samplerate=44100)]
+    devs = [devs[0], devs[1], devs[2], devs[3], devs[4], devs[5], devs[6], devs[7], devs[8]]
+    monkeypatch.setattr(audio.sd, "query_hostapis", lambda *a: apis if not a else apis[a[0]])
+    monkeypatch.setattr(audio.sd, "query_devices", lambda *a, **k: devs if not a else devs[a[0]])
+    assert audio.list_input_devices() == ["Headset (USB Audio)", "Microphone Array (Realtek(R) Audio)"]
+    assert audio.default_input_name() == "Microphone Array (Realtek(R) Audio)"
+    assert audio._resolve_device("") == 5
+    assert audio._resolve_device("Microphone Array (Realtek") == 1 or audio._resolve_device("Microphone Array (Realtek") == 5   # older truncated name still maps
+
+
+def test_llm_setup_without_ollama(monkeypatch):
+    from transcriber.config import Settings
+    from transcriber.llm import LLM
+    llm = LLM(Settings())
+    monkeypatch.setattr(LLM, "find_ollama", staticmethod(lambda: None))
+    monkeypatch.setattr(LLM, "server_up", lambda self: False)
+    ok, msg = llm.setup()
+    assert not ok and "ollama.com/download" in msg
+
+
+def test_transcribe_helpers(tmp_path):
+    import wave
+    import numpy as np
+    from transcriber import transcribe as tr
+    assert tr.stamp(3725) == "01:02:05"
+    x = np.ones(16000 * 40, dtype=np.float32) * 0.3
+    x[16000 * 30:16000 * 30 + 4000] = 0.0                              # a pause at 30 s
+    cut = tr.quietest_cut(x, 25 * 16000, 40 * 16000)
+    assert abs(cut - (30 * 16000 + 2000)) < 3200
+    p = tmp_path / "t.wav"
+    with wave.open(str(p), "wb") as w:                                  # 8 kHz stereo is converted to 16 kHz mono
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(8000)
+        w.writeframes((np.zeros((8000, 2)) + 1000).astype("<i2").tobytes())
+    a = tr.read_wav_16k(str(p))
+    assert a.ndim == 1 and abs(len(a) - 16000) <= 2
+
+
+def test_transcriber_chunks_and_files(tmp_path, monkeypatch):
+    import time
+    import numpy as np
+    from transcriber import transcribe as tr
+    monkeypatch.setattr(tr, "TRANSCRIPTS_DIR", tmp_path)
+
+    class FakeASR:
+        def transcribe(self, a): return f"{len(a) / 16000:.0f}s"
+    events = []
+    t = tr.Transcriber(FakeASR(), lambda k, v: events.append(k), keep_audio=True, max_minutes=0)
+    t.start("x")
+    for _ in range(16000 * 100 // 512):
+        t.feed(np.random.default_rng(1).normal(0, 0.05, 512).astype(np.float32))
+    t.stop()
+    for _ in range(50):
+        if "transcribe_done" in events: break
+        time.sleep(0.1)
+    lines = [l for l in (t.folder / "transcript.txt").read_text("utf-8").splitlines() if l.startswith("[")]
+    assert len(lines) >= 3 and lines[0].startswith("[00:00:00]")      # a 100 s recording is cut into several pieces
+    assert (t.folder / "recording.wav").exists()
+
+
+def test_diarize_clustering_and_render():
+    import numpy as np
+    from transcriber import diarize as dz
+    rng = np.random.default_rng(3)
+    a, b = rng.normal(size=256), rng.normal(size=256)
+    vecs = np.array([x / np.linalg.norm(x) for x in [a + rng.normal(0, .15, 256) for _ in range(8)] + [b + rng.normal(0, .15, 256) for _ in range(8)]], dtype=np.float32)
+    lab = dz.cluster(vecs, np.ones(16))
+    assert len(set(lab[:8])) == 1 and len(set(lab[8:])) == 1 and lab[0] != lab[8]
+    assert len(set(dz.cluster(vecs, np.ones(16), 1))) == 1
+    # words -> turns with a fake embedder that "hears" the speaker from the audio value
+    words = [(i * 0.5, f"w{i}") for i in range(20)] + [(20 + i * 0.5, f"v{i}") for i in range(20)]
+    audio = np.concatenate([np.full(16000 * 10, 0.1, dtype=np.float32), np.full(16000 * 20, -0.1, dtype=np.float32)])
+    voices = {1: a / np.linalg.norm(a), -1: b / np.linalg.norm(b)}
+    embed = lambda x: voices[1 if x.mean() > 0 else -1].astype(np.float32) + np.random.default_rng(int(abs(x[:5]).sum() * 1e4) % 99).normal(0, .02, 256).astype(np.float32)
+    r = dz.diarize(words, audio, embed)
+    assert len(r["speakers"]) == 2 and r["turns"][0]["spk"] == 1 and r["turns"][-1]["spk"] == 2
+    assert dz.render(r).startswith("[00:00:00] Speaker 1: w0 w1")
+
+
+def test_notes_sections_and_map_reduce():
+    from transcriber import notes
+    text = "\n".join(f"[00:{i // 60:02d}:{i % 60:02d}] " + "word " * 60 for i in range(40))
+    secs = notes.sections(text, 1000)
+    assert all(len(s) <= 1000 for s in secs) and len(secs) > 3
+    calls = []
+
+    class FakeLLM:
+        class s: llm_enabled = True
+        last_error = ""
+        def available(self): return True
+        def generate(self, system, user, n=500, t=0.2):
+            calls.append(system[:20]); return "- - point one\n* point two"
+    md = notes.make_notes(FakeLLM(), text, title="t")
+    assert md.startswith("# Meeting notes - t") and "## Summary" not in md.split("## Detailed")[1]
+    assert "- - " not in md and len(calls) == len(notes.sections(text)) + 1   # per-section calls + merge rounds + the final write-up
+
+
+def test_diarize_from_segments():
+    from transcriber import diarize as dz
+    words = [(0.0, "Hello"), (0.5, "there."), (3.0, "Hi"), (3.4, "yeah"), (4.0, "right.")]
+    segs = [(0.0, 2.0, 1), (2.9, 5.0, 0), (3.3, 3.9, 1)]               # speaker 1 interjects "yeah" inside speaker 0's stretch
+    assert dz.assign_words(words, segs) == [1, 1, 0, 1, 0]
+    r = dz.diarize_segments(words, segs)
+    assert [t["spk"] for t in r["turns"]] == [1, 2, 1, 2] and r["turns"][2]["text"] == "yeah"     # (the interjection is kept)
+    assert dz.diarize_segments([], [])["turns"] == []
+
+
+def test_cluster_folds_fragments_and_honours_count():
+    import numpy as np
+    from transcriber import diarize as dz
+    rng = np.random.default_rng(5)
+    voices = [rng.normal(size=64) for _ in range(2)]
+    def mk(v, n, noise=0.25): return [v / np.linalg.norm(v) + rng.normal(0, noise / 8, 64) for _ in range(n)]
+    vecs = np.array(mk(voices[0], 30) + mk(voices[1], 20) + [rng.normal(size=64) for _ in range(3)], dtype=np.float32)   # 2 real voices + 3 stray fragments
+    w = np.ones(len(vecs))
+    lab = dz.cluster(vecs, w, 0, 0.7, 0.06)
+    assert len(set(lab)) == 2 and len(set(lab[:30])) == 1 and len(set(lab[30:50])) == 1       # fragments folded into the real speakers
+    assert len(set(dz.cluster(vecs, w, 2, 0.7, 0.0))) == 2                                      # told 2: the smallest clusters are absorbed
+    assert len(set(dz.cluster(vecs, w, 3, 0.7, 0.06))) == 3                                     # told 3 (found 2): the most spread-out one is split
+
+
+def test_merge_and_shares():
+    from transcriber import diarize as dz
+    r = {"speakers": {"1": "Ann", "2": "Bob", "3": "Speaker 3"}, "turns": [
+        {"t": 0, "spk": 1, "text": "one two three four"}, {"t": 5, "spk": 3, "text": "five six"}, {"t": 9, "spk": 2, "text": "seven"}, {"t": 12, "spk": 3, "text": "eight"}]}
+    sh = dz.speaker_shares(r)
+    assert abs(sh["1"] - 0.5) < 1e-9 and abs(sh["3"] - 0.375) < 1e-9
+    m = dz.merge_speakers(r, {"3": "1"})
+    assert [t["spk"] for t in m["turns"]] == [1, 2, 1] and m["turns"][0]["text"] == "one two three four five six" and "3" not in m["speakers"]
+    assert dz.render(m).splitlines()[0].startswith("[00:00:00] Ann: one two three four five six")
+
+
+def test_new_recording_while_previous_is_finishing(tmp_path, monkeypatch):
+    """Stopping a recording and starting the next one at once must keep the two completely separate."""
+    import json
+    import time
+    import numpy as np
+    from transcriber import transcribe as tr
+    monkeypatch.setattr(tr, "TRANSCRIPTS_DIR", tmp_path)
+
+    class SlowASR:
+        def transcribe_words(self, a):
+            time.sleep(0.15); who = "A" if a.mean() > 0.15 else "B"
+            return f"{who}-piece", [(0.5, f"{who}-piece")]
+    events, finished = [], []
+    t = tr.Transcriber(SlowASR(), lambda k, v: events.append((k, v)), True, 0)
+    t.on_finished = lambda folder, audio, diar=None: (time.sleep(0.3), finished.append(str(folder)))
+    def rec(label, level, secs):
+        folder = t.start(label)
+        for _ in range(int(secs * 16000 / 512)):
+            t.feed(np.full(512, level, dtype=np.float32))
+        return folder
+    fa = rec("A", 0.2, 70); t.stop()
+    fb = rec("B", 0.1, 40)                                          # starts while A's pieces are still being recognised
+    t.stop()
+    for _ in range(100):
+        if len(finished) == 2: break
+        time.sleep(0.1)
+    assert len(finished) == 2 and set(finished) == {str(fa), str(fb)}
+    ta, tb = (fa / "transcript.txt").read_text("utf-8"), (fb / "transcript.txt").read_text("utf-8")
+    assert "A-piece" in ta and "B-piece" not in ta and "B-piece" in tb and "A-piece" not in tb
+    assert all("A" in w for _t, w in json.load(open(fa / "words.json"))["words"])
+    assert all("B" in w for _t, w in json.load(open(fb / "words.json"))["words"])
+
+
+def test_live_diarizer_blocks_and_windows(monkeypatch):
+    import numpy as np
+    from transcriber import incremental, sherpa_diar
+    calls = []
+
+    def fake_segments(audio, n, progress, threads=4, **k):
+        calls.append((len(audio) / 16000, threads))
+        return [(1.0, 4.0, 0), (6.0, 9.0, 1)]                       # two stretches per block (block-local times)
+    monkeypatch.setattr(sherpa_diar, "segments", fake_segments)
+    rng = np.random.default_rng(0)
+    embed = lambda a: (lambda v: v / np.linalg.norm(v))(rng.normal(size=256).astype(np.float32))
+    d = incremental.LiveDiarizer(lambda threads: embed, 2, 6)
+    block = np.zeros(512, dtype=np.float32) + 0.1
+    for i in range(int(13 * 60 * 16000 / 512)):                    # 13 minutes arrive in 512-sample blocks
+        d.feed(block if (i % 400) else block * 0)                 # (a quiet block now and then = a place to cut)
+    wins = d.finish()
+    secs = [c[0] for c in calls]
+    assert len(calls) == 3 and all(240 <= s <= 300 for s in secs[:2]) and secs[2] > 150             # two ~4-5 minute blocks, then the rest
+    assert abs(sum(secs) - 13 * 60) < 1.0                                                            # nothing lost, nothing counted twice
+    starts = [w[0] for w in wins]
+    assert starts == sorted(starts) and len(wins) >= 2 * 3 * 1 and 480 < wins[-1][0] < 540 and 240 < wins[2][0] < 310    # windows carry whole-recording times (block 2 starts at 4-5 min, block 3 at 8-9 min)
+    assert d.blocks_done == 3 and all(w[2] is not None for w in wins)
+    assert calls[0][1] == 2 and calls[-1][1] == 6                                                    # fewer threads while recording, all of them at the end
+
+
+def test_live_diarizer_failure_and_cancel(monkeypatch):
+    import numpy as np
+    from transcriber import incremental, sherpa_diar
+    monkeypatch.setattr(sherpa_diar, "segments", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no models")))
+    d = incremental.LiveDiarizer(lambda t: (lambda a: None), 2, 2)
+    for _ in range(int(10 * 16000 / 512)): d.feed(np.zeros(512, dtype=np.float32))
+    try:
+        d.finish(); assert False, "should have raised"
+    except RuntimeError as e:
+        assert "no models" in str(e)
+    d2 = incremental.LiveDiarizer(lambda t: (lambda a: None), 2, 2); d2.cancel()
+    try:
+        d2.finish(); assert False
+    except RuntimeError:
+        pass
+
+
+def test_voiceprint_cache_and_relabel_without_audio(tmp_path):
+    import numpy as np
+    from transcriber import diarize as dz
+    rng = np.random.default_rng(2)
+    a, b = rng.normal(size=256), rng.normal(size=256)
+    mk = lambda v: (v + rng.normal(0, .3, 256)) / np.linalg.norm(v + rng.normal(0, .3, 256))
+    wins = [(i * 4.0, i * 4.0 + 3.0, mk(a if i % 2 == 0 else b).astype(np.float32)) for i in range(40)] + [(200.0, 201.0, None)]
+    dz.save_windows(tmp_path, wins)
+    back = dz.load_windows(tmp_path)
+    assert len(back) == 41 and back[-1][2] is None and abs(back[3][0] - 12.0) < 1e-3 and np.allclose(back[0][2], wins[0][2])
+    words = [(i * 4.0 + 0.5, f"w{i}") for i in range(40)]
+    segs = dz.group_windows(back, 0)
+    r = dz.diarize_segments(words, segs, wins=back, me=(a / np.linalg.norm(a)).astype(np.float32))
+    assert len(r["speakers"]) == 2 and "You" in r["speakers"].values()                                # grouped and YOU recognised, with no audio at all
+    r1 = dz.diarize_segments(words, dz.group_windows(back, 1), wins=back)
+    assert len(r1["speakers"]) == 1                                                                   # "there was only one speaker" re-labels at once
+
+
+def test_thread_counts():
+    from transcriber import cpuinfo
+    assert 1 <= cpuinfo.physical_cores() <= 256
+    assert cpuinfo.auto_threads(0) == min(8, max(2, cpuinfo.physical_cores()))
+    assert cpuinfo.auto_threads(12) == 12 and cpuinfo.auto_threads(12, background=True) == 6
+    assert cpuinfo.auto_threads(0, background=True) >= 2
+
+
+def test_llm_recommendation_and_free_choice(monkeypatch):
+    from transcriber import llm
+    from transcriber.config import Settings
+    for mb, expect in ((12288, "qwen3:8b"), (8192, "qwen3:8b"), (6144, "qwen3:4b-instruct"), (4096, "qwen3:4b-instruct"), (2048, "qwen2.5:1.5b-instruct"), (0, "qwen2.5:1.5b-instruct")):
+        monkeypatch.setattr(llm, "_gpu_cache", ("Test GPU" if mb else "", mb))
+        assert llm.recommend_llm()[0] == expect, (mb, llm.recommend_llm())
+    s = Settings(); s.save = lambda: None
+    m = llm.LLM(s)
+    monkeypatch.setattr(llm, "_gpu_cache", ("Test GPU", 8192))
+    assert s.llm_model == "" and m.model == "qwen3:8b"             # new installs: automatic
+    s.llm_model = "mistral:7b-instruct"; assert m.model == "mistral:7b-instruct"           # any model the user types is used as typed
+    s.llm_model = "  llama3.2:3b "; assert m.model == "llama3.2:3b"
+    assert all(name for name, _d in llm.MODEL_CHOICES)
+
+
+def test_asr_recovers_a_piece_the_model_cut_short():
+    """The speech model sometimes stops after the first sentence of a piece; the decoder must notice that clear speech has no words and re-decode."""
+    import threading
+    import numpy as np
+    from transcriber.asr import ASR, SAMPLE_RATE
+
+    class Res:
+        def __init__(self, toks, times): self.tokens, self.timestamps, self.text = toks, times, "".join(toks).strip()
+
+    class FakeModel:
+        calls = []
+        def with_timestamps(self): return self
+        def recognize(self, y, sample_rate=16000):
+            padded = float(np.abs(y[:200]).max()) < 0.05 and float(np.abs(y[:200]).max()) > 0          # (the 0.25 s of room noise in front)
+            FakeModel.calls.append("noise-pad" if padded else "no-pad")
+            n = 2 if padded else 24                                           # with noise padding it "gives up" after 2 words; without, it hears all
+            return Res([f" w{i}" for i in range(n)], [0.5 + i * 0.9 for i in range(n)])
+
+    asr = ASR.__new__(ASR); asr._model = FakeModel(); asr._lock = threading.Lock()
+    rng = np.random.default_rng(0)
+    speech = (rng.normal(0, 0.1, 22 * SAMPLE_RATE)).astype(np.float32)                 # 22 s of loud "speech"
+    text, words = asr._decode(speech, timed=True)
+    assert len(words) == 24 and FakeModel.calls[:2] == ["noise-pad", "no-pad"]         # re-decoded, kept the complete result
+    # a complete result is left alone (no second decode)
+    FakeModel.calls.clear()
+    class Full(FakeModel):
+        def recognize(self, y, sample_rate=16000):
+            FakeModel.calls.append("x"); return Res([f" w{i}" for i in range(60)], [0.3 + i * 0.35 for i in range(60)])
+    asr._model = Full()
+    assert len(asr._decode(speech, timed=True)[1]) == 60 and FakeModel.calls == ["x"]
+    # short pieces (dictation) are never second-guessed
+    FakeModel.calls.clear(); asr._model = FakeModel()
+    asr._decode(speech[:3 * SAMPLE_RATE]); assert len(FakeModel.calls) == 1
+    # silence is not "speech without words"
+    assert asr._unexplained_speech(np.zeros(20 * SAMPLE_RATE, dtype=np.float32), []) == 0.0
+    parts = asr._split_at_pauses(np.concatenate([speech[:3 * SAMPLE_RATE], np.zeros(SAMPLE_RATE, dtype=np.float32), speech[:3 * SAMPLE_RATE]]))
+    assert len(parts) == 2
+
+
+def test_meeting_notes_cover_the_whole_transcript_even_when_an_answer_is_cut_off_or_copied():
+    from types import SimpleNamespace
+    from transcriber import notes
+    calls = []
+
+    def generate_full(system, user, max_tokens, temperature=0.2, *a, **k):
+        calls.append((system, user))
+        if system.startswith(notes.SYS_SECTION[:30]):                  # the bullet step
+            lines = [ln for ln in user.splitlines() if ln.strip()]
+            if len(lines) > 4:
+                return "- " + lines[0][:40], True                      # a long piece: the answer is cut off
+            if "IMPORTANT" not in system and len(calls) % 3 == 0:
+                return "\n".join("- " + ln for ln in lines), False     # sometimes copies the transcript instead of summarising
+            return "\n".join(f"- summary of {ln[:10]}" for ln in lines), False
+        return "## Summary\nok\n## Key points\n- all", False
+
+    llm = SimpleNamespace(s=SimpleNamespace(llm_enabled=True, notes_prompt_bullets="", notes_prompt_merge="", notes_prompt_summary=""),
+                          available=lambda: True, generate_full=generate_full, last_error="")
+    tr = "\n".join(f"[00:{m:02d}:00] Speaker 1: line number {m} " + "and some more words of the conversation " * 3 for m in range(16))
+    md = notes.make_notes(llm, tr)
+    for m in range(16):
+        assert f"summary of [00:{m:02d}:00]" in md, m                  # every line of the transcript is covered
+    assert notes.looks_copied("- [00:00:01] a\n- [00:00:02] b\n- [00:00:03] c", "x" * 400)
+    assert not notes.looks_copied("- They discussed the budget.\n- Sam will send it.", "x" * 400)
+
+
+def test_notes_are_also_saved_as_a_pdf(monkeypatch, tmp_path):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from transcriber import notes
+    md = "# Meeting notes\n\n## Summary\nWe planned the launch.\n\n## Action items\n- Sam: send the budget (Friday)\n"
+    out = tmp_path / "notes.pdf"
+    assert notes.save_pdf(md, out) and out.read_bytes()[:4] == b"%PDF" and out.stat().st_size > 1000

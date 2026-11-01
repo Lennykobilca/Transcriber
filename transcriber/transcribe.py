@@ -1,0 +1,312 @@
+"""Transcribe mode: record a long conversation (an hour or more) to an audio file and a time-stamped transcript, nothing typed anywhere.
+
+Audio arrives 512 samples at a time (16 kHz mono float32).  It is written to disk straight away (recording.wav), and cut into pieces of
+roughly 30-40 seconds at the quietest moment, so no sentence is split mid-word; each piece is recognised in the background while the
+recording carries on.  A line `[hh:mm:ss] text` is appended to transcript.txt per piece, so a crash never loses more than the last piece.
+The same chunker can also work through an existing audio file."""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import queue
+import threading
+import time
+import wave
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from .config import APP_DIR
+
+SAMPLE_RATE = 16000
+TRANSCRIPTS_DIR = APP_DIR / "transcripts"
+MIN_CHUNK_SEC = 15            # cut somewhere between 15 and 30 s of audio, at the quietest 0.2 s in that range (shorter pieces: the speech model skips
+                              # sentences now and then when it is given a minute of fast back-and-forth in one go)
+MAX_CHUNK_SEC = 30
+QUIET_RMS = 0.0015            # a piece quieter than this (the room, nobody speaking) isn't sent to the recogniser
+
+
+def stamp(sec: float) -> str:
+    sec = int(sec)
+    return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
+
+
+def quietest_cut(buf: np.ndarray, lo: int, hi: int, win: int = SAMPLE_RATE // 5) -> int:
+    """Sample index in [lo, hi] at the middle of the quietest `win`-sample window."""
+    seg = buf[lo:hi]
+    n = len(seg) // win
+    if n < 1:
+        return hi
+    energy = np.square(seg[: n * win]).reshape(n, win).mean(axis=1)
+    return lo + int(np.argmin(energy)) * win + win // 2
+
+
+class _Session:
+    """Everything that belongs to ONE recording (or one file): its folder, files, audio buffer, queue and worker.  Sessions never share
+    state, so a new recording can start while the previous one is still being transcribed, labelled and summarised."""
+
+    def __init__(self, folder: Path, txt, wav):
+        self.folder = folder
+        self.txt = txt
+        self.wav = wav
+        self.active = True                              # still receiving audio
+        self.started_at = time.time()
+        self.samples = 0                                # audio received so far
+        self.queued = 0
+        self.done = 0
+        self.words = 0
+        self.buf = np.zeros(0, dtype=np.float32)
+        self.buf_start = 0                              # sample offset of buf[0] within the whole recording
+        self.q: queue.Queue = queue.Queue()
+        self.word_list: list[tuple[float, str]] = []    # every word with its start time (seconds from the start of the recording)
+        self.file_audio: np.ndarray | None = None       # when working through a file: its audio, for speaker labels
+        self.diar = None                                # the live speaker analyser of this recording (incremental.LiveDiarizer), if any
+        self.worker: threading.Thread | None = None
+
+    @property
+    def elapsed(self) -> float:
+        return self.samples / SAMPLE_RATE
+
+    def progress_text(self) -> str:
+        extra = f" - speakers: {self.diar.blocks_done} block(s) analysed" if self.diar is not None and self.diar.blocks_done else ""
+        return f"{self.done} piece(s) transcribed, {self.queued - self.done} waiting - {self.words} words so far{extra}"
+
+
+class Transcriber:
+    def __init__(self, asr, emit: Callable[[str, object], None], keep_audio: bool = True, max_minutes: int = 180):
+        self.asr = asr
+        self.emit = emit
+        self.keep_audio = keep_audio
+        self.max_minutes = max_minutes
+        self._cur: _Session | None = None               # the session that is receiving audio right now
+        self._last: _Session | None = None              # the most recent one (for the status line after it has stopped)
+        self._lock = threading.Lock()
+        self.on_finished: Callable[[Path, np.ndarray | None, object], None] | None = None   # (folder, file audio, live speaker analyser) - background, once everything is transcribed
+        self.diarizer_factory: Callable[[], object] | None = None    # makes the live speaker analyser of a new recording (None = no speaker analysis)
+
+    # ---------------------------------------------------------------- state ----
+    @property
+    def running(self) -> bool:
+        return self._cur is not None and self._cur.active
+
+    @property
+    def folder(self) -> Path | None:
+        s = self._cur or self._last
+        return s.folder if s else None
+
+    @property
+    def elapsed(self) -> float:
+        s = self._cur or self._last
+        return s.elapsed if s else 0.0
+
+    def progress_text(self) -> str:
+        s = self._cur or self._last
+        return s.progress_text() if s else ""
+
+    @property
+    def words(self) -> int:
+        s = self._cur or self._last
+        return s.words if s else 0
+
+    # ---------------------------------------------------------------- session ----
+    def _new_folder(self, label: str) -> Path:
+        TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+        base = datetime.datetime.now().strftime("%Y-%m-%d %H.%M") + (f" {label}" if label else "")
+        p, k = TRANSCRIPTS_DIR / base, 2
+        while p.exists():
+            p = TRANSCRIPTS_DIR / f"{base} ({k})"
+            k += 1
+        p.mkdir()
+        return p
+
+    def _open_session(self, label: str, wav_too: bool) -> _Session:
+        folder = self._new_folder(label)
+        txt = open(folder / "transcript.txt", "w", encoding="utf-8", newline="\r\n")
+        txt.write(f"Transcript - {datetime.datetime.now():%A %d %B %Y, %H:%M}\n\n")
+        txt.flush()
+        wav = None
+        if wav_too and self.keep_audio:
+            wav = wave.open(str(folder / "recording.wav"), "wb")
+            wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(SAMPLE_RATE)
+        s = _Session(folder, txt, wav)
+        if self.diarizer_factory is not None:
+            try:
+                s.diar = self.diarizer_factory()
+            except Exception as e:                                                  # noqa: BLE001 - never let speaker analysis stop a recording
+                self.emit("status", f"Live speaker analysis is off ({e}); speakers are worked out after the recording instead")
+        s.worker = threading.Thread(target=self._work, args=(s,), daemon=True, name="transcribe-worker")
+        s.worker.start()
+        self._cur = self._last = s
+        return s
+
+    def start(self, label: str = "") -> Path:
+        with self._lock:
+            if self.running:
+                return self._cur.folder
+            s = self._open_session(label, wav_too=True)
+        self.emit("transcribe_state", {"running": True, "folder": str(s.folder)})
+        return s.folder
+
+    def stop(self) -> None:
+        """Stop recording; the last piece and anything still queued are recognised in the background, then 'transcribe_done' is sent."""
+        with self._lock:
+            s = self._cur
+            if s is None or not s.active:
+                return
+            s.active = False
+            self._cur = None
+            if s.wav is not None:
+                try:
+                    s.wav.close()
+                except Exception:                                                  # noqa: BLE001
+                    pass
+                s.wav = None
+            self._flush_rest(s)
+        s.q.put(None)                                                               # tells the worker to finish
+        self.emit("transcribe_state", {"running": False, "folder": str(s.folder), "finishing": True})
+
+    # ---------------------------------------------------------------- audio in ----
+    def feed(self, block: np.ndarray) -> None:
+        """Called from the audio thread for every block while recording."""
+        s = self._cur
+        if s is None or not s.active:
+            return
+        if s.wav is not None:
+            try:
+                s.wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
+            except Exception as e:                                                  # noqa: BLE001 - e.g. disk full: keep transcribing
+                s.wav = None
+                self.emit("error", f"Couldn't write the recording to disk ({e}); the transcript carries on.")
+        self._ingest(s, block)
+        if self.max_minutes and s.elapsed >= self.max_minutes * 60:
+            self.emit("status", f"Transcribe mode stopped after {self.max_minutes} minutes (the limit in Settings)")
+            threading.Thread(target=self.stop, daemon=True).start()
+
+    def _ingest(self, s: _Session, samples: np.ndarray) -> None:
+        s.samples += len(samples)
+        if s.diar is not None:
+            s.diar.feed(samples)
+        s.buf = np.concatenate([s.buf, samples]) if len(s.buf) else np.asarray(samples, dtype=np.float32).copy()
+        if len(s.buf) >= MAX_CHUNK_SEC * SAMPLE_RATE:
+            cut = quietest_cut(s.buf, MIN_CHUNK_SEC * SAMPLE_RATE, MAX_CHUNK_SEC * SAMPLE_RATE)
+            self._queue_chunk(s, s.buf[:cut], s.buf_start)
+            s.buf = s.buf[cut:]
+            s.buf_start += cut
+
+    def _flush_rest(self, s: _Session) -> None:
+        if len(s.buf) > SAMPLE_RATE * 0.3:
+            self._queue_chunk(s, s.buf, s.buf_start)
+        s.buf = np.zeros(0, dtype=np.float32)
+
+    def _queue_chunk(self, s: _Session, audio: np.ndarray, start: int) -> None:
+        s.queued += 1
+        s.q.put((audio.copy(), start))
+        self.emit("transcribe_progress", s.progress_text())
+
+    # ---------------------------------------------------------------- recognition ----
+    def _work(self, s: _Session) -> None:
+        while True:
+            item = s.q.get()
+            if item is None:
+                break
+            audio, start = item
+            try:
+                text = ""
+                if float(np.sqrt(np.mean(np.square(audio)))) >= QUIET_RMS:
+                    fn = getattr(self.asr, "transcribe_words", None)
+                    if fn is not None:
+                        text, ws = fn(audio)
+                        s.word_list += [(start / SAMPLE_RATE + t, w) for t, w in ws]
+                    else:
+                        text = self.asr.transcribe(audio)
+                    text = text.strip()
+                if text:
+                    line = f"[{stamp(start / SAMPLE_RATE)}] {text}"
+                    s.txt.write(line + "\n\n"); s.txt.flush()
+                    s.words += len(text.split())
+                    self.emit("transcribe_text", {"folder": str(s.folder), "line": line})
+            except Exception as e:                                                  # noqa: BLE001
+                self.emit("error", f"Transcribe: a piece failed ({e})")
+            s.done += 1
+            self.emit("transcribe_progress", s.progress_text())
+        try:
+            s.txt.close()
+        except Exception:                                                           # noqa: BLE001
+            pass
+        try:
+            (s.folder / "words.json").write_text(json.dumps({"words": [[round(t, 2), w] for t, w in s.word_list]}, ensure_ascii=False), "utf-8")
+        except OSError:
+            pass
+        self.emit("transcribe_done", {"folder": str(s.folder), "words": s.words, "minutes": s.elapsed / 60})
+        if self.on_finished is not None:
+            try:
+                self.on_finished(s.folder, s.file_audio, s.diar)
+            except Exception as e:                                                  # noqa: BLE001
+                self.emit("error", f"After transcribing: {e}")
+        s.file_audio = None
+
+    # ---------------------------------------------------------------- existing files ----
+    def transcribe_file(self, path: str) -> None:
+        """Recognise an existing WAV file in the background (any sample rate / channel count, 8-32 bit PCM)."""
+        with self._lock:
+            if self.running:
+                self.emit("error", "Stop the current transcription first.")
+                return
+        try:
+            audio = read_wav_16k(path)
+        except Exception as e:                                                      # noqa: BLE001
+            self.emit("error", f"Couldn't read '{path}' ({e}). Only WAV files are supported for now.")
+            return
+        with self._lock:
+            if self.running:
+                self.emit("error", "Stop the current transcription first.")
+                return
+            s = self._open_session(Path(path).stem[:40], wav_too=False)
+        s.file_audio = audio
+        self.emit("transcribe_state", {"running": True, "folder": str(s.folder), "file": True})
+
+        def feed_all():
+            step = SAMPLE_RATE * 5
+            for i in range(0, len(audio), step):
+                if not s.active:
+                    break
+                self._ingest(s, audio[i:i + step])
+                while s.q.qsize() > 4 and s.active:                                 # don't run far ahead of the recogniser
+                    time.sleep(0.2)
+            with self._lock:
+                if s.active:
+                    s.active = False
+                    if self._cur is s:
+                        self._cur = None
+                    self._flush_rest(s)
+                    s.q.put(None)
+                    self.emit("transcribe_state", {"running": False, "folder": str(s.folder), "finishing": True})
+        threading.Thread(target=feed_all, daemon=True, name="transcribe-file").start()
+
+
+def read_wav_16k(path: str) -> np.ndarray:
+    """A WAV file as mono float32 at 16 kHz."""
+    with wave.open(path, "rb") as w:
+        ch, width, rate, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
+        raw = w.readframes(n)
+    if width == 1:
+        a = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128) / 128
+    elif width == 2:
+        a = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
+    elif width == 4:
+        a = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648
+    elif width == 3:
+        b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+        a = ((b[:, 0].astype(np.int32) | (b[:, 1].astype(np.int32) << 8) | (b[:, 2].astype(np.int32) << 16)) << 8 >> 8).astype(np.float32) / 8388608
+    else:
+        raise ValueError(f"{width * 8}-bit audio")
+    if ch > 1:
+        a = a[: len(a) // ch * ch].reshape(-1, ch).mean(axis=1)
+    if rate != SAMPLE_RATE:
+        from math import gcd
+        from scipy.signal import resample_poly
+        g = gcd(SAMPLE_RATE, rate)
+        a = resample_poly(a, SAMPLE_RATE // g, rate // g).astype(np.float32)
+    return np.ascontiguousarray(a, dtype=np.float32)

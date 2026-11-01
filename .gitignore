@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+build/
+dist/
+release/
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# local / private files
+transcriber-selftest*.json
+transcriber-diagnostics*.txt
+*.wav
+*.npz
+voiceprints.json
+settings.json
+.env
+packaging/bundled/

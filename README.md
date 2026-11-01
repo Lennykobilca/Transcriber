@@ -1,0 +1,85 @@
+# Transcriber
+
+Records conversations - meetings, interviews, lectures - on Windows and turns them into a time-stamped transcript with **who said what**,
+plus bullet-point notes and a summary. Speech recognition (NVIDIA Parakeet TDT 0.6B) runs **on your own PC**: no audio leaves the machine.
+
+Nothing is ever typed into other programs and there are no voice commands: Transcriber only records and transcribes.
+It started as the Transcribe tab of VoiceDeck and is now a program of its own (its own settings, transcripts and voice profile in
+`%APPDATA%\Transcriber`), so it can run next to VoiceDeck.
+
+## Install
+
+You don't need anything installed first. The installer sets up the program, downloads the speech model (about 650 MB, once) and asks
+whether to also install [Ollama](https://ollama.com) with a notes model that suits the machine (several GB; only needed for meeting notes -
+everything else works without it, and it can be set up later from Settings).
+
+**Windows 10 / 11 (64-bit)**: extract `Transcriber-<version>-win64.zip`, double-click **Install Transcriber.bat**. It installs for your
+user only (no administrator rights), with Desktop and Start-menu icons. Remove it with Start menu -> *Uninstall Transcriber*.
+Unattended: `powershell -ExecutionPolicy Bypass -File install.ps1 -Yes` (add `-NoOllama` to skip notes).
+
+**Linux (Ubuntu / Debian, x86-64 or ARM64 - including the NVIDIA Jetson Orin Nano)**:
+
+```
+tar xzf Transcriber-<version>-linux.tar.gz
+cd Transcriber-<version>-linux
+./install.sh                # --yes: don't ask; --no-ollama: skip notes
+```
+
+It asks for your password once (system packages: Python, PortAudio, the libraries Qt needs), installs into
+`~/.local/share/transcriber-app` with its own Python environment, and adds a menu entry, a Desktop icon and the `transcriber` command.
+On a Jetson, Ollama's own installer sets up its GPU version. Remove it with `~/.local/share/transcriber-app/uninstall.sh`.
+On Linux there are no global keyboard shortcuts (they need root there and don't work under Wayland): use the buttons or the tray icon.
+
+Recordings, settings and your voice profile are kept when you uninstall: `%APPDATA%\Transcriber` on Windows, `~/.local/share/Transcriber` on Linux.
+
+## Using it
+
+- **Transcribe tab**
+  - **Start transcribing** (or `Ctrl+Alt+R`, or the tray menu) records from the microphone chosen at the top. The transcript appears about every 30 seconds; stop it with the same button.
+  - **Speakers**: *Auto-detect*, or the number of people in the recording if you know it (1-10) - a fixed number makes the speaker labels more reliable. Changed your mind after a recording? Pick the new number and click **Label speakers**: the labels are redone in seconds.
+  - **Transcribe an audio file...** works through an existing WAV recording.
+  - **Open an earlier recording...**, **Label speakers**, **Rename speakers...** (also merges two "speakers" who are really one person), **Make notes**, **Copy notes**, **Open notes PDF**.
+- **Settings tab**: speech model, the hotkeys, the recording time limit, keeping the audio, speaker detection, the notes LLM (Ollama) and its prompts, training your voice (so the labels can call you "You"), starting with Windows.
+
+Every recording gets its own folder in `%APPDATA%\Transcriber\transcripts`: `recording.wav`, `transcript.txt`, `transcript_speakers.txt`, `notes.md` and `notes.pdf`.
+
+**Notes** need [Ollama](https://ollama.com): *Settings -> Notes LLM -> Set up the LLM* starts it and downloads the model for you. Without it, everything else still works.
+
+## Privacy
+
+Audio is processed locally. The only network use is the one-time model downloads from Hugging Face (speech model, speaker-detection models,
+voice model) and, if you use notes, calls to your own local Ollama server.
+
+## For developers
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -r requirements-dev.txt
+.venv\Scripts\python -m transcriber          # run from source  (run.bat does the same)
+.venv\Scripts\python -m pytest tests          # tests that need no microphone, models or speakers
+```
+
+`run.bat` / `run_console.bat` use `.venv` here if it exists, otherwise VoiceDeck's environment next door (`..\voice\.venv`).
+
+**Building the downloads** (on Windows): `packaging\build.bat` makes both `release\Transcriber-<version>-win64.zip` (PyInstaller build +
+`packaging\install_files`) and `release\Transcriber-<version>-linux.tar.gz` (the source + bundled models + `packaging/linux/install.sh`).
+`python packaging\make_release.py --linux-only` makes just the Linux archive. The installers call `Transcriber --download-models` and
+`Transcriber --recommend-llm` (which notes model suits the machine).
+
+Layout (`transcriber/`):
+
+| File | What it does |
+|---|---|
+| `__main__.py` | start-up, hotkeys, `--diagnostics`, `--selftest` |
+| `ui.py` | the window: Transcribe and Settings tabs, tray icon, voice-training dialog |
+| `engine.py` | microphone -> recording; speaker labels and notes after a recording |
+| `transcribe.py` | cuts the recording into pieces and transcribes them as it goes |
+| `diarize.py`, `sherpa_diar.py`, `incremental.py` | who said what (speaker labels, analysed while recording) |
+| `asr.py`, `audio.py`, `voicematch.py` | speech model, microphone, voiceprints |
+| `llm.py`, `notes.py` | meeting notes via Ollama |
+| `config.py` | settings (`%APPDATA%\Transcriber\settings.json`) |
+
+These modules were copied from VoiceDeck 8.6 (transcribe, speaker detection, speech model, microphone, voiceprints, notes) and are kept
+in step with it by hand; nothing is imported from VoiceDeck.
+
+Third-party components: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
