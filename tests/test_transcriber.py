@@ -47,16 +47,6 @@ def test_microphone_list_matches_windows(monkeypatch):
     assert audio._resolve_device("Microphone Array (Realtek") == 1 or audio._resolve_device("Microphone Array (Realtek") == 5   # older truncated name still maps
 
 
-def test_llm_setup_without_ollama(monkeypatch):
-    from transcriber.config import Settings
-    from transcriber.llm import LLM
-    llm = LLM(Settings())
-    monkeypatch.setattr(LLM, "find_ollama", staticmethod(lambda: None))
-    monkeypatch.setattr(LLM, "server_up", lambda self: False)
-    ok, msg = llm.setup()
-    assert not ok and "ollama.com/download" in msg
-
-
 def test_transcribe_helpers(tmp_path):
     import wave
     import numpy as np

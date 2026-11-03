@@ -97,7 +97,7 @@ if (-not $NoOllama -and -not $TestRoot) {
                 Start-Process -FilePath $setup -ArgumentList "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
                 Remove-Item -Force $setup -ErrorAction SilentlyContinue
                 $ollama = Find-Ollama
-                if (-not $ollama) { throw "Ollama didn't install. Install it yourself from https://ollama.com/download, then use Settings -> Notes LLM -> Set up the LLM in Transcriber." }
+                if (-not $ollama) { throw "Ollama didn't install. Install it yourself from https://ollama.com/download, then use Settings -> Notes LLM -> Set up the AI in Transcriber." }
             }
             if (-not (Test-OllamaServer)) {
                 Start-Process -FilePath $ollama -ArgumentList "serve" -WindowStyle Hidden

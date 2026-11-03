@@ -98,3 +98,9 @@ def test_no_dictation_or_voice_control_code_is_included():
         assert vc not in names
     src = "".join(p.read_text("utf-8") for p in pkg.glob("*.py"))
     assert "import voicedeck" not in src and "from voicedeck" not in src          # a program of its own: nothing comes from VoiceDeck
+
+
+def test_settings_has_the_one_click_ai_setup(window):
+    from transcriber import ollama_local
+    assert window.btnLlmSetup.text() == "Set up the AI (one click)..."
+    assert window.btnAiRemove.isHidden() == (not ollama_local.is_installed())       # (only shown when Transcriber's own copy is there)

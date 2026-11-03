@@ -13,7 +13,8 @@ from .llm import split_chunks
 
 SECTION_CHARS = 3200           # about 800 tokens: leaves room in the model's 4096-token window for the instructions and the reply
 MERGE_CHARS = 6000              # one combining request (about 1,500 tokens in)
-FINAL_INPUT_CHARS = 14000       # the summary step reads up to this much at once (about 3,500 tokens: fits the 8,192-token window)
+FINAL_INPUT_CHARS = 11000       # the summary step reads up to this much at once (about 3,400 tokens): with the instructions and the longest
+                                # summary (2,000 tokens) it stays inside the 6,144-token reading window (llm.NUM_CTX)
 
 SYS_SECTION = (
     "You take meeting notes. The text is part of an automatically transcribed conversation: speech recognition makes mistakes, "
@@ -139,7 +140,7 @@ def make_notes(llm, transcript: str, progress: Callable[[str], None] | None = No
     """Returns the notes as Markdown.  Raises RuntimeError if the LLM can't be used."""
     say = progress or (lambda _t: None)
     if not (llm.s.llm_enabled and llm.available()):
-        raise RuntimeError(llm.last_error or "The clean-up LLM isn't available (turn it on in Settings and check that Ollama is running)")
+        raise RuntimeError(llm.last_error or "The clean-up LLM isn't available (Settings -> Notes LLM: click 'Set up the AI')")
     p_bullets, p_merge, p_summary = prompts(llm.s)
     secs = sections(transcript)
     if not secs:
@@ -177,7 +178,7 @@ def make_notes(llm, transcript: str, progress: Callable[[str], None] | None = No
     say("Writing the summary...")
     final, cut = _gen(llm, p_summary, "\n".join(notes), FINAL_TOKENS, 0.2)
     if cut:
-        final, cut = _gen(llm, p_summary, "\n".join(notes), FINAL_TOKENS * 2, 0.2)
+        final, cut = _gen(llm, p_summary, "\n".join(notes), 2000, 0.2)
     final = _clean(final)
     detail = "\n\n".join(f"**{lab}**\n{b}" for lab, b in bullets if b)
     head = f"# Meeting notes{' - ' + title if title else ''}\n\n"

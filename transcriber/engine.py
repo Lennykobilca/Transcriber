@@ -59,10 +59,13 @@ class Engine:
         self._running = True
         threading.Thread(target=self._loop, daemon=True, name="audio-loop").start()
         self.start_mic()
+        if self.s.llm_enabled:
+            self.llm.start_async()                                                         # (Transcriber's own Ollama, when it has one)
 
     def stop(self) -> None:
         self._running = False
         self.mic.stop()
+        self.llm.shutdown()
 
     # ---------------------------------------------------------------- microphone -----------
     def set_mic_muted(self, muted: bool) -> None:

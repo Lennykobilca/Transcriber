@@ -386,7 +386,8 @@ ABOUT_HTML = """
 (ONNX conversions by the onnx-asr project; NVIDIA does not endorse Transcriber).<br>
 <b>onnx-asr</b> (MIT) and <b>ONNX Runtime</b> (MIT) run the models. <b>Silero VAD</b> (MIT) detects speech.<br>
 <b>WeSpeaker</b> voice model (CC-BY-4.0) and <b>pyannote segmentation 3.0</b> (MIT), run through <b>sherpa-onnx</b> (Apache-2.0), tell speakers apart.<br>
-<b>Qt for Python / PySide6</b> (LGPL-3.0) draws this window. <b>Ollama</b> (MIT) and, for example, <b>Qwen3</b> (Apache-2.0) are optional and installed by you.<br>
+<b>Qt for Python / PySide6</b> (LGPL-3.0) draws this window. <b>Ollama</b> (MIT, &copy; Ollama) runs the optional notes, and <b>Qwen3</b> / <b>Qwen2.5</b>
+(Apache-2.0, &copy; Alibaba Cloud) are its models: both are downloaded from their official sources only when you set up the notes AI.<br>
 NumPy, SciPy (BSD), sounddevice and PortAudio (MIT), keyboard (MIT) and Hugging Face Hub (Apache-2.0).
 </p>
 <p>The licenses are listed in <b>THIRD_PARTY_NOTICES.md</b>.</p>
@@ -683,22 +684,95 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Delete voice profile", "Delete the voice profile for this microphone?") == QMessageBox.Yes:
             self.engine.voice.delete(self.s.mic_device); self._refresh_voice()
 
-    def _setup_llm(self):
-        self.s.llm_url, self.s.llm_model = self.stLlmUrl.text().strip(), self.stLlmModel.text().strip()
-        if self.engine.llm.find_ollama() is None and not self.engine.llm.server_up():
-            self.llmStatus.setText("Ollama isn't installed - opening its download page. Install it, then click this button again.")
-            try:
-                _open_path("https://ollama.com/download")                     # fixed, well-known address
-            except OSError:
-                pass
+    def _ai_download_question(self) -> str:
+        """What "Set up the AI" will download on this PC, in words (asked before anything is downloaded)."""
+        from . import ollama_local
+        from .llm import MODEL_GB
+        model = self.engine.llm.model
+        eng = ollama_local.approx_download_mb() / 1000
+        if not ollama_local.is_installed() and self.engine.llm.find_ollama() and self.engine.llm.external_on_cpu():
+            shared = ollama_local.user_models_dir() is not None
+            return ("The Ollama installed on this PC runs the AI on the <b>processor</b>: it didn't find your NVIDIA graphics card when it "
+                    "started (a laptop's NVIDIA chip is often asleep then), and the graphics card is many times faster.<br><br>"
+                    f"Transcriber can use its own copy of Ollama instead, set up for your graphics card (about {eng:.1f} GB, from Ollama's "
+                    "official GitHub page, one time only). It wakes the card before it starts"
+                    + (", and it uses the models you already have, so nothing else is downloaded" if shared else "")
+                    + ". Your installed Ollama is left as it is.<br><br>Download it now?")
+        if ollama_local.is_installed():                                    # only the graphics-card part is missing
+            return (f"Transcriber's AI engine is running on the processor, but this PC has an NVIDIA graphics card that runs it many times "
+                    f"faster. Transcriber will download the graphics-card part of the engine (about {eng:.1f} GB, from Ollama's official "
+                    "GitHub page), one time only. Your model and settings stay as they are.<br><br>Download it now?")
+        gb = MODEL_GB.get(model)
+        total = f"about {eng + gb:.1f} GB in all" if gb else "plus the model"
+        return (f"Transcriber will download the AI engine (Ollama, about {eng:.1f} GB - only the parts this PC needs, from Ollama's official "
+                f"GitHub page) and the model <b>{model}</b>" + (f" (about {gb:.1f} GB)" if gb else "") + f": {total}, one time only.<br><br>"
+                "Everything goes into Transcriber's own folder and runs only on this PC - nothing you record is sent anywhere, and nothing else on "
+                "your PC is changed. You can remove it again in Settings.<br><br>Download it now?")
+
+    def _setup_llm(self, asked: bool = False):
+        if self._ai_cancel is not None:                                    # (the button says "Cancel" while it works)
+            self._ai_cancel.set()
+            self.llmStatus.setText("Cancelling...")
             return
-        self.btnLlmSetup.setEnabled(False)
+        self.s.llm_url, self.s.llm_model = self.stLlmUrl.text().strip(), self.stLlmModel.text().strip()
+        if not asked and self.engine.llm.needs_download():
+            box = QMessageBox(QMessageBox.Question, "Set up the AI", self._ai_download_question(), QMessageBox.Yes | QMessageBox.No, self)
+            box.setTextFormat(Qt.RichText)
+            if box.exec() != QMessageBox.Yes:
+                return
+        self._ai_cancel = threading.Event()
+        self.btnLlmSetup.setText("Cancel the AI setup")
         self.llmStatus.setText("Working...")
+        cancel = self._ai_cancel
 
         def run():
-            ok, msg = self.engine.llm.setup(lambda t: self.bridge.event.emit("llm_progress", t))
+            ok, msg = self.engine.llm.setup(lambda t: self.bridge.event.emit("llm_progress", t), cancel)
             self.bridge.event.emit("llm_done", (ok, msg))
         threading.Thread(target=run, daemon=True, name="llm-setup").start()
+
+    def _show_ai_engine(self):
+        from . import ollama_local
+        own = ollama_local.is_installed()
+        if own:
+            info = ollama_local.installed_info()
+            gpu = {"cuda_v13": "NVIDIA graphics", "cuda_v12": "NVIDIA graphics", "cpu": "the processor / Vulkan graphics"}.get(info.get("runner"), "")
+            devs = self.engine.llm.local.devices() if self.engine.llm.local.running() else []
+            self.aiEngine.setText(f"AI engine: Transcriber's own copy of Ollama {info.get('version', '')}" + (f" (for {gpu})" if gpu else "")
+                                  + f", {ollama_local.size_on_disk() / 2**30:.1f} GB with its models. It runs privately on port {ollama_local.PORT} "
+                                  "while Transcriber is open." + (f" Using: {', '.join(devs)}." if devs else ""))
+        else:
+            self.aiEngine.setText("")
+        self.aiEngine.setVisible(own); self.btnAiRemove.setVisible(own)
+
+    def _remove_ai(self):
+        from . import ollama_local
+        if QMessageBox.question(self, "Remove the AI engine", "Delete Transcriber's own copy of Ollama and the models it downloaded? "
+                                f"({ollama_local.size_on_disk() / 2**30:.1f} GB)\n\nNotes stop working until you click "
+                                "'Set up the AI' again.") != QMessageBox.Yes:
+            return
+        self.engine.llm._url = ""
+        ollama_local.remove(self.engine.llm.local)
+        self._show_ai_engine()
+        self.llmStatus.setText("Transcriber's AI engine was removed.")
+
+    def offer_ai_setup(self):
+        """Once, on the first start: if this PC has no Ollama at all, offer the one-click AI setup (it's what makes the notes work).
+        And once if the AI runs on the processor although this PC has an NVIDIA card: Transcriber's own copy lacks its graphics-card part, or
+        the Ollama installed on this PC didn't find the card."""
+        from . import ollama_local
+        if not ollama_local.SUPPORTED or (not self.s.llm_enabled and not ollama_local.is_installed()):
+            return
+
+        def check():
+            if ollama_local.is_installed():
+                if not self.s.ai_gpu_offered and ollama_local.missing_gpu_runner():
+                    self.bridge.event.emit("ai_offer", "gpu")
+            elif self.engine.llm.find_ollama() and self.engine.llm.external_on_cpu():
+                if not self.s.ai_gpu_offered:
+                    self.bridge.event.emit("ai_offer", "gpu")
+            elif not self.s.ai_setup_offered and self.engine.llm.needs_download():
+                self.bridge.event.emit("ai_offer", None)
+        threading.Thread(target=check, daemon=True, name="ai-offer").start()
 
     def _test_llm(self):
         self.s.llm_url, self.s.llm_model = self.stLlmUrl.text().strip(), self.stLlmModel.text().strip()
@@ -1022,11 +1096,19 @@ class MainWindow(QMainWindow):
         self.stLlmPick.activated.connect(lambda _i: self.stLlmModel.setText(self.stLlmPick.currentData() or self.stLlmModel.text()))
         self.llmRecommend = QLabel(f"Recommended for this PC: <b>{_rec}</b> - {_why}."); self.llmRecommend.setObjectName("hint"); self.llmRecommend.setTextFormat(Qt.RichText)
         bt = QPushButton("Test connection"); bt.clicked.connect(self._test_llm)
-        self.btnLlmSetup = QPushButton("Set up the LLM (Ollama)..."); self.btnLlmSetup.clicked.connect(self._setup_llm)
-        self.btnLlmSetup.setToolTip("Finds Ollama, starts it if needed, downloads the model if it's missing (a couple of GB) and runs a test.")
+        self.btnLlmSetup = QPushButton("Set up the AI (one click)..."); self.btnLlmSetup.setObjectName("primary"); self.btnLlmSetup.clicked.connect(self._setup_llm)
+        self.btnLlmSetup.setToolTip("Gets everything working in one go: uses the Ollama on this PC - or, if there is none, downloads Transcriber's own copy "
+                                    "(only the parts this PC needs) - then downloads the model if it's missing and runs a test." if IS_WINDOWS else
+                                    "Starts Ollama if needed, downloads the model if it's missing (a couple of GB) and runs a test.")
         self.llmStatus = QLabel(""); self.llmStatus.setObjectName("hint"); self.llmStatus.setWordWrap(True)
-        f3.addRow("", self.stLlmOn); f3.addRow("Server URL", self.stLlmUrl); f3.addRow("Model", self.stLlmModel); f3.addRow("", self.stLlmPick); f3.addRow("", self.llmRecommend)
-        f3.addRow("", bt); f3.addRow("", self.btnLlmSetup); f3.addRow("", self.llmStatus)
+        self.aiEngine = QLabel(""); self.aiEngine.setObjectName("hint"); self.aiEngine.setWordWrap(True)
+        self.btnAiRemove = QPushButton("Remove Transcriber's AI engine..."); self.btnAiRemove.clicked.connect(self._remove_ai)
+        self.btnAiRemove.setToolTip("Deletes Transcriber's own copy of Ollama and the models it downloaded, to free the disk space. Set up the AI brings it back.")
+        f3.addRow("", self.stLlmOn); f3.addRow("", self.btnLlmSetup); f3.addRow("", self.llmStatus)
+        f3.addRow("Server URL", self.stLlmUrl); f3.addRow("Model", self.stLlmModel); f3.addRow("", self.stLlmPick); f3.addRow("", self.llmRecommend)
+        f3.addRow("", bt); f3.addRow("", self.aiEngine); f3.addRow("", self.btnAiRemove)
+        self._ai_cancel = None
+        self._show_ai_engine()
         v.addWidget(ll)
 
         npg = QGroupBox("Notes prompts"); nf = QVBoxLayout(npg)
@@ -1158,12 +1240,41 @@ class MainWindow(QMainWindow):
             self.statusLabel.setText("Diagnostics copied to the clipboard - paste them into your message.")
         elif kind == "llm_progress":
             self.llmStatus.setText(str(payload))
+            if self.isVisible() and self.tabs.currentIndex() != self.tabs.count() - 1:
+                self.statusLabel.setText(str(payload))
         elif kind == "llm_done":
             ok, msg = payload
-            self.btnLlmSetup.setEnabled(True)
+            self._ai_cancel = None
+            self.btnLlmSetup.setText("Set up the AI (one click)...")
             self.llmStatus.setText(("\u2705 " if ok else "\u26a0 ") + msg)
+            self.statusLabel.setText(("\u2705 " if ok else "\u26a0 ") + msg)
+            self._show_ai_engine()
             if ok and not self.s.llm_enabled:
                 self.stLlmOn.setChecked(True)
+                self.s.llm_enabled = True
+                self.s.save()
+        elif kind == "ai_offer" and payload == "gpu":
+            if self.s.ai_gpu_offered:
+                return
+            self.s.ai_gpu_offered = True
+            self.s.save()
+            box = QMessageBox(QMessageBox.Question, "Use your graphics card for the AI?", self._ai_download_question()
+                              + "<br><br>(You can also do this later with 'Set up the AI' in Settings.)", QMessageBox.Yes | QMessageBox.No, self)
+            box.setTextFormat(Qt.RichText)
+            if box.exec() == QMessageBox.Yes:
+                self._setup_llm(asked=True)
+        elif kind == "ai_offer":
+            if self.s.ai_setup_offered:
+                return
+            self.s.ai_setup_offered = True
+            self.s.save()
+            box = QMessageBox(QMessageBox.Question, "Set up the AI?", "Transcriber can write meeting notes (bullet points and a summary) "
+                              "with a local AI. This PC doesn't have it yet.<br><br>" + self._ai_download_question()
+                              + "<br><br>(Without it, Transcriber still records and transcribes. You can set the AI up any time in Settings.)",
+                              QMessageBox.Yes | QMessageBox.No, self)
+            box.setTextFormat(Qt.RichText)
+            if box.exec() == QMessageBox.Yes:
+                self._setup_llm(asked=True)
         elif kind == "llm_test":
             QMessageBox.information(self, "LLM", str(payload))
 

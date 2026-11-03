@@ -85,6 +85,8 @@ def _selftest(out_path: str) -> int:
     check("scipy", lambda: bool(__import__("scipy.signal").signal.butter(2, 0.3)))
     if sys.platform == "win32":                                                    # (global hotkeys are Windows-only)
         check("keyboard", lambda: bool(__import__("keyboard")))
+    check("one-click AI setup (what it would download)", lambda: "takes " + (__import__("transcriber.ollama_local", fromlist=["x"]).nvidia_runner() or "processor / Vulkan")
+          + " parts: " + ("ok" if __import__("transcriber.ollama_local", fromlist=["x"]).wanted("lib/ollama/vulkan/a.dll", "") else (_ for _ in ()).throw(RuntimeError("file filter broken"))))
     check("sherpa-onnx (speaker detection)", lambda: bool(__import__("sherpa_onnx").OfflineSpeakerDiarizationConfig))
     check("speaker clustering (scipy)", lambda: len(set(__import__("transcriber.diarize", fromlist=["x"]).cluster(__import__("numpy").array([[1, 0, 0], [.99, .1, 0], [0, 1, 0], [0, .99, .1]], dtype="float32"), __import__("numpy").ones(4), 2))) == 2)
     check("voice features", lambda: list(__import__("transcriber.voicematch", fromlist=["x"]).fbank(__import__("numpy").zeros(16000, "float32") + 0.01).shape))
@@ -169,6 +171,7 @@ def main() -> int:
         return 0
 
     _set_app_id()
+    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     from .config import Settings
     from .engine import Engine
@@ -207,6 +210,7 @@ def main() -> int:
     load_models()
     if "--background" not in sys.argv:                                                 # (started by Windows at log-in: stay in the tray)
         win.show()
+        QTimer.singleShot(2500, win.offer_ai_setup)                                   # (once: "Set up the AI?" when the PC has no Ollama)
     code = app.exec()
     hk.shutdown()
     return code

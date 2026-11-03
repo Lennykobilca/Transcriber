@@ -17,7 +17,7 @@ Transcriber is built on the open-source software and openly licensed models belo
 | sounddevice / PortAudio | microphone capture | MIT |
 | keyboard | global hotkeys | MIT |
 | huggingface_hub | model downloads | Apache-2.0 |
-| Ollama (optional, installed by the user) | meeting notes | MIT |
+| Ollama (optional: installed by the user, by the installer, or downloaded from its official GitHub release by "Set up the AI") | meeting notes | MIT |
 | Qwen3 (default notes model, installed by the user) | meeting notes | Apache-2.0 |
 
 Before selling Transcriber, re-check the license of any model you add or change the default to (the model page on Hugging Face shows it).

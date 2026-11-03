@@ -33,6 +33,8 @@ class Settings:
     notes_prompt_merge: str = ""             # "" = built-in; how bullet points of consecutive parts are combined (long recordings only)
     notes_prompt_summary: str = ""           # "" = built-in; how the final summary / key points / decisions / action items are written
     llm_enabled: bool = True
+    ai_setup_offered: bool = False     # the one-time "Set up the AI now?" question has been asked
+    ai_gpu_offered: bool = False       # the one-time "use the graphics card for the AI?" question has been asked
     llm_url: str = "http://localhost:11434"
     llm_model: str = ""                  # "" = automatic: the model recommended for this PC's graphics card (llm.recommend_llm)
     mic_plan: dict = field(default_factory=dict)   # microphone name -> index of the way of opening it that actually delivers sound

@@ -43,7 +43,11 @@ Recordings, settings and your voice profile are kept when you uninstall: `%APPDA
 
 Every recording gets its own folder in `%APPDATA%\Transcriber\transcripts`: `recording.wav`, `transcript.txt`, `transcript_speakers.txt`, `notes.md` and `notes.pdf`.
 
-**Notes** need [Ollama](https://ollama.com): *Settings -> Notes LLM -> Set up the LLM* starts it and downloads the model for you. Without it, everything else still works.
+**Notes** need [Ollama](https://ollama.com): *Settings -> Notes LLM -> Set up the AI (one click)* starts it and downloads the model for you.
+On Windows, when the PC has no Ollama, it downloads Transcriber's own copy instead (only the parts this PC's graphics card needs, from
+Ollama's official GitHub release, into `%APPDATA%\Transcriber\ollama`; it runs privately on port 11440 while Transcriber is open and
+*Remove Transcriber's AI engine* deletes it). It is also offered when an installed Ollama runs on the processor because it missed a
+laptop's sleeping NVIDIA chip: the own copy wakes the card first and shares the installed Ollama's models. Without Ollama, everything else still works.
 
 ## Privacy
 
@@ -77,9 +81,10 @@ Layout (`transcriber/`):
 | `diarize.py`, `sherpa_diar.py`, `incremental.py` | who said what (speaker labels, analysed while recording) |
 | `asr.py`, `audio.py`, `voicematch.py` | speech model, microphone, voiceprints |
 | `llm.py`, `notes.py` | meeting notes via Ollama |
+| `ollama_local.py` | Transcriber's own copy of Ollama (Windows): download, private server, graphics-card checks |
 | `config.py` | settings (`%APPDATA%\Transcriber\settings.json`) |
 
-These modules were copied from VoiceDeck 8.6 (transcribe, speaker detection, speech model, microphone, voiceprints, notes) and are kept
-in step with it by hand; nothing is imported from VoiceDeck.
+These modules were copied from VoiceDeck 8.6 (transcribe, speaker detection, speech model, microphone, voiceprints, notes; the Ollama
+parts from VoiceDeck 9.6) and are kept in step with it by hand; nothing is imported from VoiceDeck.
 
 Third-party components: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
