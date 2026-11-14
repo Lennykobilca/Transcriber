@@ -11,7 +11,7 @@ def here(*parts):
 
 
 datas, binaries, hiddenimports = [], [], []
-for pkg in ("onnx_asr", "onnxruntime", "huggingface_hub", "sounddevice", "_sounddevice_data", "sherpa_onnx", "sherpa_onnx_core"):
+for pkg in ("onnx_asr", "onnxruntime", "huggingface_hub", "sounddevice", "_sounddevice_data"):
     try:
         d, b, h = collect_all(pkg)
         datas += d; binaries += b; hiddenimports += h

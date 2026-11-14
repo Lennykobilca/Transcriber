@@ -203,6 +203,8 @@ class Mic:
         self._stream.start()
 
     def _callback(self, indata, frames, time_info, status) -> None:
+        if status and getattr(status, "input_overflow", False):
+            self.overflows = getattr(self, "overflows", 0) + 1                        # the system's buffer filled up before we read it: audio was lost
         if indata.shape[1] == 1:
             x = indata[:, 0]
         else:                                                                     # a microphone array: follow the channel that carries the sound

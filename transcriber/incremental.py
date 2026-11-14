@@ -4,7 +4,7 @@ The slow part of labelling speakers (the neural speaker-segmentation and the voi
 each block of the recording is complete, on a background thread.  When you stop the recording only the last partial block (and the cheap final
 grouping) is left, so the wait after a long meeting drops from minutes to seconds.
 
-Per block: sherpa-onnx finds who-speaks-when (its own grouping of the voices is thrown away), then every stretch gets a voiceprint with the
+Per block: the segmentation network finds who-speaks-when (sherpa_diar), then every stretch gets a voiceprint with the
 voice model.  The voiceprints of all blocks are grouped into speakers once, at the end (diarize.group_windows)."""
 from __future__ import annotations
 

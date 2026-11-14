@@ -347,3 +347,82 @@ def test_notes_are_also_saved_as_a_pdf(monkeypatch, tmp_path):
     md = "# Meeting notes\n\n## Summary\nWe planned the launch.\n\n## Action items\n- Sam: send the budget (Friday)\n"
     out = tmp_path / "notes.pdf"
     assert notes.save_pdf(md, out) and out.read_bytes()[:4] == b"%PDF" and out.stat().st_size > 1000
+
+
+# ---- v1.2: a recording loses no audio while the program is busy (from VoiceDeck 10.1)
+def test_recording_loses_no_audio_while_the_program_is_busy(tmp_path, monkeypatch):
+    """Microphone audio used to wait behind the audio loop and was thrown away when that queue filled.  Now the microphone hands it
+    straight to the recording's own recorder thread."""
+    import queue
+    import threading
+    import time
+    import wave
+    from types import SimpleNamespace
+    from transcriber import transcribe as tr
+    from transcriber.engine import Engine
+    monkeypatch.setattr(tr, "TRANSCRIPTS_DIR", tmp_path)
+
+    class SlowASR:
+        def transcribe_words(self, a):
+            time.sleep(0.05)
+            return "piece", [(0.0, "piece")]
+    t = tr.Transcriber(SlowASR(), lambda k, v: None, keep_audio=True, max_minutes=0)
+    e = SimpleNamespace(transcriber=t, _q=queue.Queue(maxsize=10))           # the audio loop is stuck: its queue is (nearly) full
+    folder = t.start("busy")
+    n = int(65 * 16000 / 512)
+    feeder = threading.Thread(target=lambda: [Engine._on_block(e, np.full(512, (i % 7) / 100, np.float32)) for i in range(n)])
+    feeder.start(); feeder.join()
+    assert e.dropped_blocks == n - 10                                       # the loop's own queue overflowed...
+    t.stop()
+    with wave.open(str(folder / "recording.wav")) as w:
+        frames = w.getnframes()
+        a = np.frombuffer(w.readframes(frames), np.int16)
+    assert frames == n * 512                                                 # ...but the recording has every block, in order
+    assert np.array_equal(a[::512][:14], (np.array([i % 7 for i in range(14)]) / 100 * 32767).astype(np.int16))
+
+
+# ---- v1.2: speaker segmentation runs the network itself (sherpa-onnx's all-in-one call froze the program for seconds at a time)
+def _network_output(length_s, turns):
+    """What the segmentation network would say for a recording with these turns [(start s, end s, voice)]: windows of 10 s every second,
+    each window numbering its voices in its own order (as the real network does)."""
+    from transcriber import sherpa_diar as sd
+    n = int(length_s * sd.RATE)
+    starts = list(range(0, max(0, n - sd.WINDOW) + sd.STEP, sd.STEP))
+    frames = 589
+    act = np.zeros((len(starts), frames, 3), dtype=bool)
+    for w, s in enumerate(starts):
+        t = (s + np.arange(frames) * sd.FRAME_SHIFT + sd.FIELD // 2) / sd.RATE
+        order = {}                                                           # the window's own voice numbers: first heard = 0
+        for a, b, v in sorted(turns):
+            on = (t >= a) & (t < b)
+            if on.any():
+                act[w, on, order.setdefault(v, len(order) % 3)] = True
+    return starts, act, n
+
+
+def test_speaker_turns_are_found_and_followed_across_the_networks_windows():
+    from transcriber import sherpa_diar as sd
+    turns = [(1.0, 9.0, "A"), (9.0, 16.0, "B"), (17.0, 31.0, "A"), (31.5, 34.0, "B"), (45.0, 52.0, "B")]
+    starts, act, n = _network_output(60, turns)
+    segs = sd.to_segments(starts, act, n)
+    got = [(round(a), round(b)) for a, b, _v in segs]
+    assert got == [(1, 9), (9, 16), (17, 31), (31, 34), (45, 52)]            # every turn, at the right time, none split at a window edge
+    v = [s[2] for s in segs]
+    assert v[0] == v[2] and v[0] != v[1] and v[3] != v[2]                     # A, back within 10 s, keeps its number; B differs from A
+    # (B's second turn comes after 15 s of silence - longer than a window - so it may get a new number: the voiceprints decide who it is)
+    assert sd.to_segments(*_network_output(30, [])) == []                    # nobody speaking: nothing
+    assert sd.to_segments([], np.zeros((0, 589, 3), bool), 0) == []
+
+
+def test_speaker_segmentation_drops_blips_and_joins_short_pauses():
+    from transcriber import sherpa_diar as sd
+    starts, act, n = _network_output(30, [(2.0, 6.0, "A"), (6.3, 10.0, "A"), (20.0, 20.15, "B")])
+    segs = sd.to_segments(starts, act, n)
+    assert [(round(a), round(b)) for a, b, _v in segs] == [(2, 10)]          # a 0.3 s pause is joined; a 0.15 s blip is dropped
+
+
+def test_speaker_segmentation_needs_no_sherpa_onnx():
+    import pathlib
+    pkg = pathlib.Path(__file__).resolve().parent.parent
+    assert "import sherpa_onnx" not in (pkg / "transcriber" / "sherpa_diar.py").read_text("utf-8")
+    assert "sherpa-onnx" not in (pkg / "requirements.txt").read_text("utf-8")

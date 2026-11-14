@@ -6,6 +6,7 @@ recording carries on.  A line `[hh:mm:ss] text` is appended to transcript.txt pe
 The same chunker can also work through an existing audio file."""
 from __future__ import annotations
 
+import collections
 import datetime
 import json
 import os
@@ -64,6 +65,11 @@ class _Session:
         self.file_audio: np.ndarray | None = None       # when working through a file: its audio, for speaker labels
         self.diar = None                                # the live speaker analyser of this recording (incremental.LiveDiarizer), if any
         self.worker: threading.Thread | None = None
+        # microphone audio waits here for this recording's own recorder thread: the microphone only appends (instant, never blocks, never
+        # full), so nothing is lost while the rest of Transcriber is busy - the recording used to depend on the main audio loop keeping up
+        self.inbox: collections.deque = collections.deque()
+        self.inbox_ready = threading.Event()
+        self.recorder: threading.Thread | None = None
 
     @property
     def elapsed(self) -> float:
@@ -146,6 +152,8 @@ class Transcriber:
             if self.running:
                 return self._cur.folder
             s = self._open_session(label, wav_too=True)
+            s.recorder = threading.Thread(target=self._record, args=(s,), daemon=True, name="transcribe-recorder")
+            s.recorder.start()
         self.emit("transcribe_state", {"running": True, "folder": str(s.folder)})
         return s.folder
 
@@ -157,32 +165,52 @@ class Transcriber:
                 return
             s.active = False
             self._cur = None
-            if s.wav is not None:
-                try:
-                    s.wav.close()
-                except Exception:                                                  # noqa: BLE001
-                    pass
-                s.wav = None
-            self._flush_rest(s)
-        s.q.put(None)                                                               # tells the worker to finish
+        s.inbox_ready.set()
+        if s.recorder is not None and s.recorder is not threading.current_thread():
+            s.recorder.join(timeout=30)                                             # everything already heard is written first
         self.emit("transcribe_state", {"running": False, "folder": str(s.folder), "finishing": True})
+
+    def _finish_recording(self, s: _Session) -> None:
+        if s.wav is not None:
+            try:
+                s.wav.close()
+            except Exception:                                                      # noqa: BLE001
+                pass
+            s.wav = None
+        self._flush_rest(s)
+        s.q.put(None)                                                               # tells the worker to finish
 
     # ---------------------------------------------------------------- audio in ----
     def feed(self, block: np.ndarray) -> None:
-        """Called from the audio thread for every block while recording."""
+        """Called straight from the microphone for every block while recording: only hands it over (the recorder thread does the rest)."""
         s = self._cur
         if s is None or not s.active:
             return
-        if s.wav is not None:
-            try:
-                s.wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
-            except Exception as e:                                                  # noqa: BLE001 - e.g. disk full: keep transcribing
-                s.wav = None
-                self.emit("error", f"Couldn't write the recording to disk ({e}); the transcript carries on.")
-        self._ingest(s, block)
-        if self.max_minutes and s.elapsed >= self.max_minutes * 60:
-            self.emit("status", f"Transcribe mode stopped after {self.max_minutes} minutes (the limit in Settings)")
-            threading.Thread(target=self.stop, daemon=True).start()
+        s.inbox.append(np.array(block, dtype=np.float32, copy=True))
+        s.inbox_ready.set()
+
+    def _record(self, s: _Session) -> None:
+        """This recording's recorder: writes the audio to disk and cuts it into pieces for the recogniser, as fast as it arrives."""
+        limit_hit = False
+        while True:
+            s.inbox_ready.wait(0.5)
+            s.inbox_ready.clear()
+            while s.inbox:
+                block = s.inbox.popleft()
+                if s.wav is not None:
+                    try:
+                        s.wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
+                    except Exception as e:                                          # noqa: BLE001 - e.g. disk full: keep transcribing
+                        s.wav = None
+                        self.emit("error", f"Couldn't write the recording to disk ({e}); the transcript carries on.")
+                self._ingest(s, block)
+                if self.max_minutes and not limit_hit and s.elapsed >= self.max_minutes * 60:
+                    limit_hit = True
+                    self.emit("status", f"Transcribe mode stopped after {self.max_minutes} minutes (the limit in Settings)")
+                    threading.Thread(target=self.stop, daemon=True).start()
+            if not s.active and not s.inbox:
+                break
+        self._finish_recording(s)
 
     def _ingest(self, s: _Session, samples: np.ndarray) -> None:
         s.samples += len(samples)

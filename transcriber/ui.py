@@ -385,7 +385,7 @@ ABOUT_HTML = """
 <b>NVIDIA Parakeet TDT / Canary</b> - speech recognition models, &copy; NVIDIA, licensed <a href="https://creativecommons.org/licenses/by/4.0/">CC-BY-4.0</a>
 (ONNX conversions by the onnx-asr project; NVIDIA does not endorse Transcriber).<br>
 <b>onnx-asr</b> (MIT) and <b>ONNX Runtime</b> (MIT) run the models. <b>Silero VAD</b> (MIT) detects speech.<br>
-<b>WeSpeaker</b> voice model (CC-BY-4.0) and <b>pyannote segmentation 3.0</b> (MIT), run through <b>sherpa-onnx</b> (Apache-2.0), tell speakers apart.<br>
+<b>WeSpeaker</b> voice model (CC-BY-4.0) and <b>pyannote segmentation 3.0</b> (MIT), in the ONNX versions published by the <b>sherpa-onnx</b> project (Apache-2.0), tell speakers apart.<br>
 <b>Qt for Python / PySide6</b> (LGPL-3.0) draws this window. <b>Ollama</b> (MIT, &copy; Ollama) runs the optional notes, and <b>Qwen3</b> / <b>Qwen2.5</b>
 (Apache-2.0, &copy; Alibaba Cloud) are its models: both are downloaded from their official sources only when you set up the notes AI.<br>
 NumPy, SciPy (BSD), sounddevice and PortAudio (MIT), keyboard (MIT) and Hugging Face Hub (Apache-2.0).
@@ -1068,7 +1068,7 @@ class MainWindow(QMainWindow):
         self.stTransKeep = QCheckBox("Keep the audio recording (recording.wav) next to the transcript"); self.stTransKeep.setChecked(self.s.transcribe_keep_audio)
         self.stTransLabel = QCheckBox("Work out who is speaking (analysed while you record, so it is ready almost as soon as you stop)"); self.stTransLabel.setChecked(self.s.transcribe_label_speakers)
         self.stTransMethod = QComboBox()
-        self.stTransMethod.addItem("Speaker detection: better (sherpa-onnx; downloads about 35 MB once)", "better")
+        self.stTransMethod.addItem("Speaker detection: better (neural networks; more accurate)", "better")
         self.stTransMethod.addItem("Speaker detection: basic (built in, faster, less accurate)", "basic")
         self.stTransMethod.setCurrentIndex(max(0, self.stTransMethod.findData(self.s.transcribe_speaker_method)))
         self.stTransNotes = QCheckBox("Write notes (bullet points and a summary) when a recording stops - needs the LLM switched on"); self.stTransNotes.setChecked(self.s.transcribe_auto_notes)

@@ -282,8 +282,7 @@ class Engine:
             try:
                 threads = auto_threads(self.s.postproc_threads)
                 if voice_ok:
-                    # sherpa finds WHERE the speaker changes (it is good at that) but groups the voices into far too many speakers on real
-                    # recordings (67 "speakers" in a 4-person meeting), so its segments are re-grouped here with our own voice model
+                    # the segmentation network finds WHERE the speaker changes; who is who is decided by our own voice model
                     segs = sherpa_diar.segments(audio, 0, say, threads=threads)
                     wins = diarize.embed_windows(segs, audio, self.voice.embedder(threads) or self.voice.embed, say)
                     try:
@@ -292,8 +291,6 @@ class Engine:
                         pass
                     segs = diarize.group_windows(wins, n, diarize.NEURAL_DISTANCE)
                     result = diarize.diarize_segments(words, segs, wins=wins, me=self._me_vector())
-                elif n > 0:
-                    result = diarize.diarize_segments(words, sherpa_diar.segments(audio, n, say, threads=threads))
                 else:
                     raise RuntimeError(self.voice.error or "the voice model couldn't be loaded")
             except Exception as e:                                                   # noqa: BLE001 - not installed / no internet for the first download / ...
@@ -354,10 +351,21 @@ class Engine:
 
     # ---------------------------------------------------------------- audio loop -----------
     def _on_block(self, block: np.ndarray) -> None:        # PortAudio thread
+        t = self.transcriber
+        if t is not None and t.running:                     # recording: straight to the recording, never behind the loop below
+            t.feed(block)
         try:
             self._q.put_nowait(block)
         except queue.Full:
-            pass
+            self.dropped_blocks = getattr(self, "dropped_blocks", 0) + 1     # the loop below fell more than 30 s behind
+
+    def _report_lost_audio(self) -> None:
+        """Note in the log when microphone audio was lost (the system's buffer overflowed, or the audio loop fell far behind)."""
+        seen = (getattr(self.mic, "overflows", 0), getattr(self, "dropped_blocks", 0))
+        if seen != getattr(self, "_lost_seen", (0, 0)):
+            print(f"[mic] audio lost: {seen[0]} buffer overflow(s) in the system, {seen[1]} block(s) the audio loop couldn't keep up with "
+                  f"({time.strftime('%H:%M:%S')})", flush=True)
+            self._lost_seen = seen
 
     def _loop(self) -> None:
         n = 0
@@ -370,6 +378,8 @@ class Engine:
             n += 1
             if n % 2 == 0:
                 self.emit("level", float(np.sqrt(np.mean(block * block))))
+            if n % 150 == 0:
+                self._report_lost_audio()
             if self._mic_check_at and time.time() >= self._mic_check_at:
                 self._mic_check_at = 0.0
                 if self.mic.frames and self.mic.peak < 1e-6 and not self._mic_fallback_running:
@@ -381,9 +391,9 @@ class Engine:
                                        "unplugged, or it's a virtual device with no input. Pick another microphone at the top of the window.")
                 elif not self.mic.frames:
                     self.emit("error", f"The microphone '{self.mic.device_label}' opened but delivered no audio. Try another microphone.")
-            if self.transcriber is not None and self.transcriber.running:       # recording: everything goes into the transcript
-                self.transcriber.feed(block)
-            elif self.capture is not None:                  # training your voice profile: keep the audio
+            if self.transcriber is not None and self.transcriber.running:       # recording: everything goes into the transcript (fed by _on_block)
+                continue
+            if self.capture is not None:                  # training your voice profile: keep the audio
                 self.capture.append(block.copy())
 
     # ---------------------------------------------------------------- your voice profile ---

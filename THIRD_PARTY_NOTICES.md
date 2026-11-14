@@ -11,7 +11,7 @@ Transcriber is built on the open-source software and openly licensed models belo
 | Silero VAD | voice activity detection (training your voice profile) | MIT |
 | WeSpeaker ResNet34 (VoxCeleb) | voiceprints (speaker labels, recognising you) | CC-BY-4.0 (model), Apache-2.0 (code) |
 | pyannote segmentation 3.0 | who is speaking when | MIT |
-| sherpa-onnx | runs the segmentation model | Apache-2.0 |
+| sherpa-onnx project | publishes the ONNX versions of the two speaker models (downloaded from its GitHub releases) | Apache-2.0 |
 | PySide6 / Qt for Python | user interface | LGPL-3.0 (dynamically linked: keep the Qt files separate and replaceable) |
 | NumPy, SciPy | signal processing, speaker clustering | BSD-3-Clause |
 | sounddevice / PortAudio | microphone capture | MIT |
