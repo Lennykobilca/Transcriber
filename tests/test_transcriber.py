@@ -426,3 +426,118 @@ def test_speaker_segmentation_needs_no_sherpa_onnx():
     pkg = pathlib.Path(__file__).resolve().parent.parent
     assert "import sherpa_onnx" not in (pkg / "transcriber" / "sherpa_diar.py").read_text("utf-8")
     assert "sherpa-onnx" not in (pkg / "requirements.txt").read_text("utf-8")
+
+
+class _FakeLoop:
+    """A stand-in for the computer's-sound capture: `data` is what the PC played, made available up to `written`."""
+    def __init__(self, data):
+        import numpy as np
+        self.data, self.written, self.running, self.level = np.asarray(data, np.float32), 0, True, 0.0
+    def start(self): pass
+    def stop(self): self.running = False
+    def now_index(self): return 0
+    def range(self, a, b):
+        import numpy as np
+        out = np.zeros(b - a, np.float32)
+        hi = min(b, self.written, len(self.data))
+        if hi > a:
+            out[:hi - a] = self.data[a:hi]
+        return out
+
+
+def test_the_computers_sound_is_mixed_in_at_the_same_moment(tmp_path):
+    import numpy as np
+    from types import SimpleNamespace
+    from transcriber.pcmix import PcMixer
+    pc = np.zeros(16000 * 4, np.float32); pc[16000:32000] = 0.2                    # the other person talks from 1 s to 2 s
+    loop = _FakeLoop(pc)
+    aec = SimpleNamespace(loop=loop, process=lambda m: m, _origin=None)
+    t = [0.0]
+    mx = PcMixer(SimpleNamespace(echo_strength=0.5), aec=aec, clock=lambda: t[0])
+    out = []
+    for i in range(int(4 * 16000 / 512)):                                          # 4 s of microphone; you talk from 2.5 s
+        mic = np.full(512, 0.05 if i * 512 >= 40000 else 0.0, np.float32)
+        out += mx.push(mic)
+        assert len(out) * 512 <= loop.written + 512                                # never mixed before the PC's sound for that moment is there
+        loop.written += 512 if i % 3 else 0                                        # (the capture runs a little behind)
+        t[0] += 0.032
+    out += mx.flush()
+    a = np.concatenate(out)
+    assert len(a) == int(4 * 16000 / 512) * 512                                    # every microphone sample, in order
+    assert a[20000:30000].mean() > 0.05 and abs(a[2000:10000]).max() < 1e-6        # the call side is in the mix at the right time
+    assert a[45000:60000].mean() > 0.02                                            # ...and you are too
+    mx.save(tmp_path)
+    src = np.load(tmp_path / "sources.npz")
+    assert src["pc"][5] > src["mic"][5] and src["mic"][13] > src["pc"][13]          # who was loud when: 1.25 s the call, 3.25 s you
+
+
+def test_you_are_the_speaker_heard_through_your_microphone():
+    import numpy as np
+    from transcriber import diarize
+    res = {"speakers": {"1": "You", "2": "Speaker 2"},                              # the voice profile guessed wrong (picked the caller)
+           "turns": [{"t": 0.0, "spk": 1, "text": "hello how are you doing"}, {"t": 4.0, "spk": 2, "text": "fine thanks and you"},
+                     {"t": 8.0, "spk": 1, "text": "good to hear"}]}
+    mic = np.zeros(48); pc = np.zeros(48)
+    pc[0:16] = 0.1; pc[32:40] = 0.1; mic[16:32] = 0.1                                # speaker 1 came through the computer, speaker 2 the mic
+    out = diarize.you_by_source(res, mic, pc, 0.25)
+    assert out["speakers"] == {"1": "Speaker 1", "2": "You"}
+    assert diarize.you_by_source(res, mic, np.zeros(48), 0.25) is res             # nothing from the computer: not a call, unchanged
+
+
+def test_a_recording_with_the_computers_sound_has_all_the_audio(tmp_path, monkeypatch):
+    import time, wave
+    import numpy as np
+    from types import SimpleNamespace
+    from transcriber import transcribe as tr
+    from transcriber.pcmix import PcMixer
+    monkeypatch.setattr(tr, "TRANSCRIPTS_DIR", tmp_path)
+
+    class ASR:
+        def transcribe_words(self, a): return "x", [(0.0, "x")]
+    loop = _FakeLoop(np.full(16000 * 10, 0.1, np.float32))
+    t = tr.Transcriber(ASR(), lambda k, v: None, keep_audio=True, max_minutes=0)
+    t.mixer_factory = lambda: PcMixer(SimpleNamespace(echo_strength=0.5), aec=SimpleNamespace(loop=loop, process=lambda m: m, _origin=None))
+    folder = t.start("call")
+    n = int(5 * 16000 / 512)
+    for _ in range(n):
+        t.feed(np.full(512, 0.02, np.float32)); loop.written += 512
+    t.stop()
+    with wave.open(str(folder / "recording.wav")) as w:
+        assert w.getnframes() == n * 512
+    assert (folder / "sources.npz").exists()
+
+def test_linux_records_the_computers_sound_through_the_speaker_monitor(monkeypatch):
+    """Linux: parec records the default output's monitor as 16 kHz mono floats, which land in the loopback store in order."""
+    import io, sys, time
+    import numpy as np
+    from transcriber import aec
+    sound = np.linspace(-0.5, 0.5, 16000).astype("<f4")
+    calls = []
+
+    class Proc:
+        def __init__(self, cmd, **k):
+            calls.append(cmd); self.stdout = io.BufferedReader(io.BytesIO(sound.tobytes()))
+        def kill(self): pass
+        def wait(self, t=None): return 0
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(aec.shutil, "which", lambda name: "/usr/bin/parec")
+    monkeypatch.setattr(aec.subprocess, "Popen", Proc)
+    lb = aec.Loopback()
+    lb.start()
+    t0 = time.time()
+    while lb.written < len(sound) and time.time() - t0 < 5:
+        time.sleep(0.01)
+    lb.stop()
+    assert "--device=@DEFAULT_MONITOR@" in calls[0] and "--rate=16000" in calls[0]
+    got = lb.range(lb.written - len(sound), lb.written)
+    assert np.allclose(got, sound)
+
+
+def test_linux_without_parec_just_records_the_microphone(monkeypatch):
+    import sys, time
+    from transcriber import aec
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(aec.shutil, "which", lambda name: None)
+    lb = aec.Loopback()
+    lb.start(); time.sleep(0.1)
+    assert not lb.running and "pulseaudio-utils" in lb.error

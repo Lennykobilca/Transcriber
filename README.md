@@ -36,12 +36,13 @@ Recordings, settings and your voice profile are kept when you uninstall: `%APPDA
 
 - **Transcribe tab**
   - **Start transcribing** (or `Ctrl+Alt+R`, or the tray menu) records from the microphone chosen at the top. The transcript appears about every 30 seconds; stop it with the same button.
+  - **Video and phone calls** (Zoom, Teams, Meet, Discord, ...): the computer's own sound is recorded too and mixed with your microphone, so the other people are in the transcript whether you use speakers or a headset. With speakers, the call's echo is taken out of your microphone so words aren't doubled, and the voice that came through your microphone is labelled *You*. On by default; switch it off in Settings (*Also record the computer's sound*). Linux needs PulseAudio or PipeWire (installed by `install.sh`); if the computer's sound can't be captured, the microphone alone is recorded.
   - **Speakers**: *Auto-detect*, or the number of people in the recording if you know it (1-10) - a fixed number makes the speaker labels more reliable. Changed your mind after a recording? Pick the new number and click **Label speakers**: the labels are redone in seconds.
   - **Transcribe an audio file...** works through an existing WAV recording.
   - **Open an earlier recording...**, **Label speakers**, **Rename speakers...** (also merges two "speakers" who are really one person), **Make notes**, **Copy notes**, **Open notes PDF**.
 - **Settings tab**: speech model, the hotkeys, the recording time limit, keeping the audio, speaker detection, the notes LLM (Ollama) and its prompts, training your voice (so the labels can call you "You"), starting with Windows.
 
-Every recording gets its own folder in `%APPDATA%\Transcriber\transcripts`: `recording.wav`, `transcript.txt`, `transcript_speakers.txt`, `notes.md` and `notes.pdf`.
+Every recording gets its own folder in `%APPDATA%\Transcriber\transcripts`: `recording.wav`, `sources.npz` (calls: how loud each side was), `transcript.txt`, `transcript_speakers.txt`, `notes.md` and `notes.pdf`.
 
 **Notes** need [Ollama](https://ollama.com): *Settings -> Notes LLM -> Set up the AI (one click)* starts it and downloads the model for you.
 On Windows, when the PC has no Ollama, it downloads Transcriber's own copy instead (only the parts this PC's graphics card needs, from
@@ -80,6 +81,7 @@ Layout (`transcriber/`):
 | `transcribe.py` | cuts the recording into pieces and transcribes them as it goes |
 | `diarize.py`, `sherpa_diar.py`, `incremental.py` | who said what (speaker labels, analysed while recording) |
 | `asr.py`, `audio.py`, `voicematch.py` | speech model, microphone, voiceprints |
+| `pcmix.py`, `aec.py` | the computer's sound on calls: capture (WASAPI loopback / PulseAudio monitor), echo removal, mixing with the microphone |
 | `llm.py`, `notes.py` | meeting notes via Ollama |
 | `ollama_local.py` | Transcriber's own copy of Ollama (Windows): download, private server, graphics-card checks |
 | `config.py` | settings (`%APPDATA%\Transcriber\settings.json`) |

@@ -88,6 +88,7 @@ def _selftest(out_path: str) -> int:
     check("one-click AI setup (what it would download)", lambda: "takes " + (__import__("transcriber.ollama_local", fromlist=["x"]).nvidia_runner() or "processor / Vulkan")
           + " parts: " + ("ok" if __import__("transcriber.ollama_local", fromlist=["x"]).wanted("lib/ollama/vulkan/a.dll", "") else (_ for _ in ()).throw(RuntimeError("file filter broken"))))
     check("speaker segmentation (10 s of silence: nobody speaks)", lambda: __import__("transcriber.sherpa_diar", fromlist=["x"]).segments(__import__("numpy").zeros(160000, "float32"), threads=2) == [])
+    check("computer's sound for video calls (capture library)", lambda: (__import__("pyaudiowpatch").PyAudio and "WASAPI loopback") if sys.platform == "win32" else (__import__("shutil").which("parec") or "parec missing - install pulseaudio-utils (microphone only)"))
     check("speaker clustering (scipy)", lambda: len(set(__import__("transcriber.diarize", fromlist=["x"]).cluster(__import__("numpy").array([[1, 0, 0], [.99, .1, 0], [0, 1, 0], [0, .99, .1]], dtype="float32"), __import__("numpy").ones(4), 2))) == 2)
     check("voice features", lambda: list(__import__("transcriber.voicematch", fromlist=["x"]).fbank(__import__("numpy").zeros(16000, "float32") + 0.01).shape))
 

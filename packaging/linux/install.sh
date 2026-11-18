@@ -40,7 +40,7 @@ if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     $SUDO apt-get update -q
     # Python, the microphone library, and what Qt (the window) needs on X11 / Wayland desktops
-    PKGS="python3 python3-venv python3-pip libportaudio2 curl ca-certificates zstd
+    PKGS="python3 python3-venv python3-pip libportaudio2 pulseaudio-utils curl ca-certificates zstd
           libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0
           libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0 libwayland-client0 libwayland-cursor0"
     $SUDO apt-get install -y -q $PKGS

@@ -16,6 +16,7 @@ from .audio import BLOCK, SAMPLE_RATE, Mic, SileroVAD
 from .config import APP_NAME, Settings
 from .cpuinfo import auto_threads
 from .incremental import LiveDiarizer
+from .pcmix import PcMixer
 from .llm import LLM
 from .transcribe import Transcriber
 from .voicematch import VoiceMatcher
@@ -163,6 +164,7 @@ class Engine:
             self.transcriber.on_finished = self._after_transcription
             self.transcriber.diarizer_factory = self._make_live_diarizer
         self.transcriber.keep_audio = self.s.transcribe_keep_audio
+        self.transcriber.mixer_factory = (lambda: PcMixer(self.s)) if self.s.transcribe_pc_audio else None
         self.transcriber.max_minutes = self.s.transcribe_max_min
         return self.transcriber
 
@@ -305,6 +307,11 @@ class Engine:
             except Exception as e:                                                   # noqa: BLE001
                 self.emit("error", f"Speaker labels failed: {e}")
                 return False
+        try:                                                                           # a video call recorded with the computer's sound:
+            src = np.load(folder / "sources.npz")                                      # the speaker heard through your microphone is You
+            result = diarize.you_by_source(result, src["mic"], src["pc"], float(src["frame"]))
+        except (OSError, KeyError, ValueError):
+            pass
         text = diarize.save(folder, result)
         self.emit("transcribe_speakers", {"folder": str(folder), "text": text, "speakers": result["speakers"], "shares": diarize.speaker_shares(result)})
         shares = ", ".join(f"{result['speakers'][k]} {v * 100:.0f}%" for k, v in sorted(diarize.speaker_shares(result).items(), key=lambda kv: -kv[1]))

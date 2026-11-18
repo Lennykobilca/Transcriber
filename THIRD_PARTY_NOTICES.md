@@ -15,6 +15,8 @@ Transcriber is built on the open-source software and openly licensed models belo
 | PySide6 / Qt for Python | user interface | LGPL-3.0 (dynamically linked: keep the Qt files separate and replaceable) |
 | NumPy, SciPy | signal processing, speaker clustering | BSD-3-Clause |
 | sounddevice / PortAudio | microphone capture | MIT |
+| PyAudioWPatch (Windows) | records the computer's sound (WASAPI loopback) for video calls | MIT |
+| parec / pulseaudio-utils (Linux, system package) | records the computer's sound for video calls | LGPL-2.1 (not shipped; installed by install.sh) |
 | keyboard | global hotkeys | MIT |
 | huggingface_hub | model downloads | Apache-2.0 |
 | Ollama (optional: installed by the user, by the installer, or downloaded from its official GitHub release by "Set up the AI") | meeting notes | MIT |

@@ -28,6 +28,7 @@ class Settings:
     transcribe_num_speakers: int = 0         # 0 = find the number of speakers automatically (set on the Transcribe tab)
     transcribe_auto_notes: bool = True       # after a recording: write notes with the LLM (needs it to be switched on in Settings)
     transcribe_keep_audio: bool = True       # keep recording.wav next to the transcript
+    transcribe_pc_audio: bool = True         # also record the computer's own sound (the other people on a video call), mixed with the microphone
     postproc_threads: int = 0                # CPU threads for the speaker analysis: 0 = automatic. Not in the Settings screen - only for overriding it here
     notes_prompt_bullets: str = ""           # "" = the built-in prompt (see notes.py); otherwise your own: how each part of the conversation becomes bullet points
     notes_prompt_merge: str = ""             # "" = built-in; how bullet points of consecutive parts are combined (long recordings only)

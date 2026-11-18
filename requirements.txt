@@ -7,3 +7,4 @@ scipy>=1.13
 PySide6>=6.7
 keyboard
 huggingface_hub
+PyAudioWPatch                 # records the computer's sound (video calls)

@@ -68,6 +68,7 @@ class _Session:
         # microphone audio waits here for this recording's own recorder thread: the microphone only appends (instant, never blocks, never
         # full), so nothing is lost while the rest of Transcriber is busy - the recording used to depend on the main audio loop keeping up
         self.inbox: collections.deque = collections.deque()
+        self.mixer = None                               # the computer's sound mixed in (pcmix.PcMixer), when recording a call
         self.inbox_ready = threading.Event()
         self.recorder: threading.Thread | None = None
 
@@ -85,12 +86,14 @@ class Transcriber:
         self.asr = asr
         self.emit = emit
         self.keep_audio = keep_audio
+        self.temp_audio = False                         # write recording.wav anyway (deleted afterwards): the speaker labels are worked out from it
         self.max_minutes = max_minutes
         self._cur: _Session | None = None               # the session that is receiving audio right now
         self._last: _Session | None = None              # the most recent one (for the status line after it has stopped)
         self._lock = threading.Lock()
         self.on_finished: Callable[[Path, np.ndarray | None, object], None] | None = None   # (folder, file audio, live speaker analyser) - background, once everything is transcribed
         self.diarizer_factory: Callable[[], object] | None = None    # makes the live speaker analyser of a new recording (None = no speaker analysis)
+        self.mixer_factory: Callable[[], object] | None = None       # records the computer's sound too (pcmix.PcMixer; None = microphone only)
 
     # ---------------------------------------------------------------- state ----
     @property
@@ -133,7 +136,7 @@ class Transcriber:
         txt.write(f"Transcript - {datetime.datetime.now():%A %d %B %Y, %H:%M}\n\n")
         txt.flush()
         wav = None
-        if wav_too and self.keep_audio:
+        if wav_too and (self.keep_audio or self.temp_audio):
             wav = wave.open(str(folder / "recording.wav"), "wb")
             wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(SAMPLE_RATE)
         s = _Session(folder, txt, wav)
@@ -152,6 +155,13 @@ class Transcriber:
             if self.running:
                 return self._cur.folder
             s = self._open_session(label, wav_too=True)
+            if self.mixer_factory is not None:
+                try:
+                    s.mixer = self.mixer_factory()
+                    s.mixer.start()
+                except Exception as e:                                              # noqa: BLE001 - the microphone alone still works
+                    s.mixer = None
+                    print(f"[transcribe] the computer's sound can't be recorded: {e!r}", flush=True)
             s.recorder = threading.Thread(target=self._record, args=(s,), daemon=True, name="transcribe-recorder")
             s.recorder.start()
         self.emit("transcribe_state", {"running": True, "folder": str(s.folder)})
@@ -186,7 +196,9 @@ class Transcriber:
         s = self._cur
         if s is None or not s.active:
             return
-        s.inbox.append(np.array(block, dtype=np.float32, copy=True))
+        if s.mixer is not None and s.mixer._origin is None:
+            s.mixer.mark()                                                          # (lines the computer's sound up with the microphone)
+        s.inbox.append((np.array(block, dtype=np.float32, copy=True), time.monotonic()))
         s.inbox_ready.set()
 
     def _record(self, s: _Session) -> None:
@@ -196,21 +208,35 @@ class Transcriber:
             s.inbox_ready.wait(0.5)
             s.inbox_ready.clear()
             while s.inbox:
-                block = s.inbox.popleft()
-                if s.wav is not None:
-                    try:
-                        s.wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
-                    except Exception as e:                                          # noqa: BLE001 - e.g. disk full: keep transcribing
-                        s.wav = None
-                        self.emit("error", f"Couldn't write the recording to disk ({e}); the transcript carries on.")
-                self._ingest(s, block)
+                block, arrived = s.inbox.popleft()
+                for b in (s.mixer.push(block, arrived) if s.mixer is not None else [block]):
+                    self._take(s, b)
                 if self.max_minutes and not limit_hit and s.elapsed >= self.max_minutes * 60:
                     limit_hit = True
                     self.emit("status", f"Transcribe mode stopped after {self.max_minutes} minutes (the limit in Settings)")
                     threading.Thread(target=self.stop, daemon=True).start()
+            if s.mixer is not None:
+                for b in s.mixer.ready():                                           # (blocks that were waiting for the computer's sound)
+                    self._take(s, b)
             if not s.active and not s.inbox:
                 break
+        if s.mixer is not None:
+            for b in s.mixer.flush():
+                self._take(s, b)
+            try:
+                s.mixer.save(s.folder)
+            except Exception:                                                       # noqa: BLE001
+                pass
         self._finish_recording(s)
+
+    def _take(self, s: _Session, block: np.ndarray) -> None:
+        if s.wav is not None:
+            try:
+                s.wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
+            except Exception as e:                                                  # noqa: BLE001 - e.g. disk full: keep transcribing
+                s.wav = None
+                self.emit("error", f"Couldn't write the recording to disk ({e}); the transcript carries on.")
+        self._ingest(s, block)
 
     def _ingest(self, s: _Session, samples: np.ndarray) -> None:
         s.samples += len(samples)

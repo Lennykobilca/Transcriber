@@ -346,6 +346,40 @@ def diarize_segments(words: list[tuple[float, str]], segs: list[tuple[float, flo
     return {"speakers": names, "turns": _turns(words, [order[r] for r in raw], absorb=False)}
 
 
+def you_by_source(result: dict, mic: np.ndarray, pc: np.ndarray, frame: float) -> dict:
+    """A recording that has the computer's sound too (a video call): the speaker heard mostly through YOUR microphone is "You", the others
+    came through the computer.  `mic` / `pc` = how loud each side was, per `frame` seconds.  Only applied when the call side really had
+    speech; otherwise the result is returned unchanged."""
+    turns = result.get("turns") or []
+    if not turns or not len(mic):
+        return result
+    votes: dict[int, list[int]] = {}
+    for i, t in enumerate(turns):
+        a = float(t["t"])
+        b = float(turns[i + 1]["t"]) if i + 1 < len(turns) else a + max(1.0, 0.4 * len(t["text"].split()))
+        v = votes.setdefault(int(t["spk"]), [0, 0])
+        for k in range(int(a / frame), min(len(mic), int(b / frame) + 1)):
+            m, p = float(mic[k]), float(pc[k])
+            if max(m, p) < 0.01:
+                continue
+            if m > 2 * p:
+                v[0] += 1
+            elif p > 2 * m:
+                v[1] += 1
+    if sum(v[1] for v in votes.values()) < 8:                                      # (hardly anything came through the computer: not a call)
+        return result
+    share = {spk: v[0] / (v[0] + v[1]) for spk, v in votes.items() if v[0] + v[1] >= 8}
+    best = max(share, key=share.get) if share else None
+    if best is None or share[best] < 0.7:
+        return result
+    names = dict(result["speakers"])
+    for k, name in list(names.items()):
+        if name == "You" and int(k) != best:
+            names[k] = f"Speaker {k}"                                              # (the voice profile picked someone who was on the call)
+    names[str(best)] = "You"
+    return {**result, "speakers": names}
+
+
 def speaker_shares(result: dict) -> dict[str, float]:
     """Each speaker's share (0-1) of the spoken words."""
     n: dict[str, int] = {}

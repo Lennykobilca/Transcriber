@@ -1066,6 +1066,8 @@ class MainWindow(QMainWindow):
         self.stTransMax = QSpinBox(); self.stTransMax.setRange(0, 720); self.stTransMax.setSuffix(" min"); self.stTransMax.setSpecialValueText("no limit")
         self.stTransMax.setValue(self.s.transcribe_max_min)
         self.stTransKeep = QCheckBox("Keep the audio recording (recording.wav) next to the transcript"); self.stTransKeep.setChecked(self.s.transcribe_keep_audio)
+        self.stTransPc = QCheckBox("Also record the computer's sound (the other people on a video or phone call - speakers or headset)")
+        self.stTransPc.setChecked(self.s.transcribe_pc_audio)
         self.stTransLabel = QCheckBox("Work out who is speaking (analysed while you record, so it is ready almost as soon as you stop)"); self.stTransLabel.setChecked(self.s.transcribe_label_speakers)
         self.stTransMethod = QComboBox()
         self.stTransMethod.addItem("Speaker detection: better (neural networks; more accurate)", "better")
@@ -1079,7 +1081,7 @@ class MainWindow(QMainWindow):
             nohk = QLabel("Keyboard shortcuts aren't available on Linux - use the buttons or the tray icon. (You can also add a shortcut in "
                           "your desktop's keyboard settings that runs: transcriber)")
             nohk.setObjectName("hint"); nohk.setWordWrap(True); f2.addRow(nohk)
-        f2.addRow("Recording stops by itself after", self.stTransMax); f2.addRow("", self.stTransKeep)
+        f2.addRow("Recording stops by itself after", self.stTransMax); f2.addRow("", self.stTransKeep); f2.addRow("", self.stTransPc)
         f2.addRow("", self.stTransLabel); f2.addRow("", self.stTransMethod); f2.addRow("", self.stTransNotes)     # (the number of speakers is on the Transcribe tab)
         v.addWidget(rec)
 
@@ -1175,6 +1177,7 @@ class MainWindow(QMainWindow):
         s.asr_model, s.asr_precision = self.stModel.currentData(), self.stPrec.currentData()
         s.transcribe_hotkey, s.mic_hotkey = self.hkTrans.value(), self.hkMic.value()
         s.transcribe_max_min, s.transcribe_keep_audio = self.stTransMax.value(), self.stTransKeep.isChecked()
+        s.transcribe_pc_audio = self.stTransPc.isChecked()
         s.transcribe_label_speakers, s.transcribe_auto_notes = self.stTransLabel.isChecked(), self.stTransNotes.isChecked()
         s.transcribe_speaker_method = self.stTransMethod.currentData()
         for key, (ed, default) in self._notePromptEdits.items():                       # an unchanged prompt is stored as "" so future improvements to the built-in one apply
