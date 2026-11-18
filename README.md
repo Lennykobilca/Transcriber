@@ -40,6 +40,7 @@ Recordings, settings and your voice profile are kept when you uninstall: `%APPDA
   - **Speakers**: *Auto-detect*, or the number of people in the recording if you know it (1-10) - a fixed number makes the speaker labels more reliable. Changed your mind after a recording? Pick the new number and click **Label speakers**: the labels are redone in seconds.
   - **Transcribe an audio file...** works through an existing WAV recording.
   - **Open an earlier recording...**, **Label speakers**, **Rename speakers...** (also merges two "speakers" who are really one person), **Make notes**, **Copy notes**, **Open notes PDF**.
+- **Small touch screens** (a 7.9-inch 1280 x 400 strip, an 800 x 480 display, ...): Transcriber switches to a compact layout by itself on a screen shorter than 600 or narrower than 700 pixels - big buttons in a panel with the transcript beside them (below them when the screen stands upright), the window filling the screen, settings scrolled with a finger. Settings > *Layout* forces compact or normal.
 - **Settings tab**: speech model, the hotkeys, the recording time limit, keeping the audio, speaker detection, the notes LLM (Ollama) and its prompts, training your voice (so the labels can call you "You"), starting with Windows.
 
 Every recording gets its own folder in `%APPDATA%\Transcriber\transcripts`: `recording.wav`, `sources.npz` (calls: how loud each side was), `transcript.txt`, `transcript_speakers.txt`, `notes.md` and `notes.pdf`.

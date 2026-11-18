@@ -11,7 +11,7 @@ import numpy as np
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLayout, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QSpinBox, QSystemTrayIcon, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -97,6 +97,49 @@ def _check_mark_url() -> str:
 
 
 STYLE = STYLE.replace("%CHECK%", _check_mark_url())
+
+# small touch screens (e.g. a 1280 x 400 strip on a Jetson): bigger text and finger-sized controls, wide scroll bars
+COMPACT_STYLE = """
+* { font-size: 11pt; }
+QPushButton { min-height: 40px; padding: 4px 10px; }
+QComboBox, QLineEdit, QSpinBox { min-height: 36px; }
+QComboBox { combobox-popup: 0; }
+QComboBox QAbstractItemView::item { min-height: 40px; }
+QSpinBox::up-button, QSpinBox::down-button { width: 34px; }
+QTabBar::tab { padding: 10px 22px; }
+QScrollBar:vertical { width: 24px; }
+QScrollBar:horizontal { height: 24px; }
+QScrollBar::handle { border-radius: 8px; min-height: 48px; min-width: 48px; }
+QCheckBox { spacing: 12px; min-height: 36px; }
+QCheckBox::indicator, QRadioButton::indicator { width: 24px; height: 24px; }
+"""
+
+COMPACT = False                        # set by the main window: dialogs follow it
+
+
+def use_compact(s) -> bool:
+    """The compact layout: chosen in Settings, or automatically on a screen too small for the normal window (shorter than 600 or narrower
+    than 700 pixels - a 7.9-inch 1280 x 400 touch strip, a small Raspberry Pi / Jetson display)."""
+    mode = getattr(s, "layout", "auto")
+    if mode in ("compact", "normal"):
+        return mode == "compact"
+    scr = QApplication.primaryScreen()
+    if scr is None:
+        return False
+    g = scr.availableGeometry()
+    return g.height() < 600 or g.width() < 700
+
+
+def _cap_to_screen(w) -> None:
+    """A dialog never bigger than the screen it opens on."""
+    scr = QApplication.primaryScreen()
+    if scr is not None:
+        g = scr.availableGeometry()
+        w.resize(min(w.width(), g.width() - 16), min(w.height(), g.height() - 16))
+
+
+def _style() -> str:
+    return STYLE + COMPACT_STYLE if COMPACT else STYLE
 
 
 def _hms(sec: float) -> str:
@@ -399,9 +442,10 @@ class AboutDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("About Transcriber")
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(_style())
         self.setObjectName("root")
         self.resize(600, 460)
+        _cap_to_screen(self)
         v = QVBoxLayout(self)
         view = QTextBrowser(); view.setOpenExternalLinks(True); view.document().setDefaultStyleSheet("a { color: #8fb0ff; }")
         view.setHtml(ABOUT_HTML.format(version=__version__))
@@ -431,9 +475,10 @@ class VoiceTrainDialog(QDialog):
         super().__init__(None)
         self.engine = engine
         self.setWindowTitle("Train my voice")
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(_style())
         self.setObjectName("root")
         self.resize(640, 520)
+        _cap_to_screen(self)
         v = QVBoxLayout(self)
         self.title = QLabel(); self.title.setStyleSheet("font-size:13pt; font-weight:600;"); self.title.setWordWrap(True)
         self.info = QLabel("Use the microphone you record with. Click Start recording, read the sentences below aloud in your normal voice "
@@ -447,9 +492,16 @@ class VoiceTrainDialog(QDialog):
         self.btnSave = QPushButton("Save voice profile"); self.btnSave.setObjectName("primary"); self.btnSave.setEnabled(False)
         self.btnCancel = QPushButton("Cancel")
         row.addWidget(self.btnRec); row.addWidget(self.btnCancel); row.addWidget(self.btnSave)
-        for w in (self.title, self.info, self.text, self.meter, self.status):
-            v.addWidget(w)
-        v.addStretch(1); v.addLayout(row)
+        if COMPACT:                                                    # (a short screen: the sentences scroll, the buttons stay in view)
+            self.info.hide()
+            box = QScrollArea(); box.setWidgetResizable(True); box.setFrameShape(QFrame.NoFrame); box.setWidget(self.text)
+            for w in (self.title, box, self.meter, self.status):
+                v.addWidget(w, 1 if w is box else 0)
+        else:
+            for w in (self.title, self.info, self.text, self.meter, self.status):
+                v.addWidget(w)
+            v.addStretch(1)
+        v.addLayout(row)
         self._audio = None
         self._replace = True
         self._timer = QTimer(self); self._timer.timeout.connect(self._tick)
@@ -544,27 +596,39 @@ class MainWindow(QMainWindow):
         self.apply_hotkeys, self.reload_models = apply_hotkeys, reload_models
         self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.setWindowIcon(_icon())
+        global COMPACT
+        COMPACT = self.compact = use_compact(settings)
         avail = (QApplication.primaryScreen().availableGeometry() if QApplication.primaryScreen() else None)
         w0, h0 = (self.s.window_w or 900), (self.s.window_h or 680)
         if avail:
             w0, h0 = min(w0, int(avail.width() * 0.92)), min(h0, int(avail.height() * 0.9))   # never bigger than the screen
         self.resize(w0, h0)
         self._place_window(avail)
-        self.setMinimumSize(470, 320)
+        self.setMinimumSize(*((360, 260) if self.compact else (470, 320)))
         self.voiceDlg = VoiceTrainDialog(engine)
         self.voiceDlg.enrolled.connect(lambda ok, msg: self._refresh_voice())
         self._ready = False
 
         root = QWidget(); root.setObjectName("root"); self.setCentralWidget(root)
-        v = QVBoxLayout(root); v.setContentsMargins(16, 14, 16, 14); v.setSpacing(10)
-        v.addLayout(self._header())
-        self.tabs = tabs = QTabWidget(); v.addWidget(tabs, 1)
+        v = QVBoxLayout(root); v.setSpacing(6 if self.compact else 10)
+        v.setContentsMargins(*((8, 4, 8, 4) if self.compact else (16, 14, 16, 14)))
+        head = self._header()
+        self.tabs = tabs = QTabWidget()
+        if self.compact:
+            self._root_layout, self._headBox = v, None                 # (the header goes beside the tabs, or above them when upright)
+        else:
+            v.addLayout(head)
+        v.addWidget(tabs, 1)
         tabs.addTab(self._scrolled(self._transcribe_tab()), "Transcribe")
         box = QWidget(); bl = QVBoxLayout(box); bl.setContentsMargins(0, 0, 0, 0); bl.setSpacing(6)        # Save stays pinned bottom-right
-        bl.addWidget(self._scrolled(self._settings_tab()), 1)
+        settings_area = self._scrolled(self._settings_tab())
+        if self.compact:                                               # touch: drag the page with a finger to scroll it
+            from PySide6.QtWidgets import QScroller
+            QScroller.grabGesture(settings_area.viewport(), QScroller.LeftMouseButtonGesture)
+        bl.addWidget(settings_area, 1)
         bar = QHBoxLayout(); bar.setContentsMargins(0, 0, 8, 4); bar.addStretch(1); bar.addWidget(self.btnDiag); bar.addWidget(self.btnApply); bl.addLayout(bar)
         tabs.addTab(box, "Settings")
-        self.statusLabel = StableLabel("Loading...", lines=2, extra=0, keep="head"); self.statusLabel.setObjectName("hint")
+        self.statusLabel = StableLabel("Loading...", lines=1 if self.compact else 2, extra=0, keep="head"); self.statusLabel.setObjectName("hint")
         v.addWidget(self.statusLabel)
 
         self._tray_icons: dict = {}
@@ -580,7 +644,7 @@ class MainWindow(QMainWindow):
             lambda r: self.showNormal() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()
         self._refresh_tray()
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(_style())
         make_fit(self)                                                 # nothing in any tab may force a sideways scrollbar
         bridge.event.connect(self.on_event)
         self._banner_timer = QTimer(self); self._banner_timer.timeout.connect(self._update_mic_banner); self._banner_timer.start(2000)
@@ -590,26 +654,29 @@ class MainWindow(QMainWindow):
         h = FlowLayout(12)
         self.dot = QLabel("\u25cf"); self.dot.setStyleSheet("color:#fbbf24; font-size:16pt;")
         self.stateLabel = QLabel("Loading model...")
-        self._stateFont = QFont(self.stateLabel.font()); self._stateFont.setPointSize(13); self._stateFont.setWeight(QFont.DemiBold)
+        self._stateFont = QFont(self.stateLabel.font()); self._stateFont.setPointSize(12 if self.compact else 13); self._stateFont.setWeight(QFont.DemiBold)
         self.stateLabel.setFont(self._stateFont)
         self.stateLabel.setProperty("nowrap", True)
         fm = QFontMetrics(self._stateFont)                             # (room for the longest state, so the buttons beside it never jump)
         self.stateLabel.setMinimumWidth(max(fm.horizontalAdvance(t) for t in ("Microphone OFF (hard switch)", "Downloading model 100%", "Loading model...")) + 24)
-        h.addWidget(self.dot); h.addWidget(self.stateLabel)
+        self._headerWidgets = hw = [self.dot, self.stateLabel]
         self.btnMic = QPushButton("\U0001F3A4 Mic ON"); self.btnMic.setCheckable(True); self.btnMic.setMinimumWidth(130)
         self.btnMic.setToolTip("Hard on/off switch for the microphone.")
         self.btnMic.clicked.connect(lambda checked: self.engine.set_mic_muted(checked))
         self._style_mic_button(False)
-        h.addWidget(self.btnMic)
-        h.addWidget(QLabel("Microphone"))
-        self.micCombo = QComboBox(); self.micCombo.setMinimumWidth(240)
+        hw.append(self.btnMic)
+        if not self.compact:
+            hw.append(QLabel("Microphone"))
+        self.micCombo = QComboBox(); self.micCombo.setMinimumWidth(180 if self.compact else 240)
         self.micCombo.activated.connect(self.change_mic)
-        h.addWidget(self.micCombo)
+        hw.append(self.micCombo)
         r = QPushButton("Refresh"); r.setToolTip("Re-scan microphones (this also happens by itself when you plug one in or out)")
         r.clicked.connect(lambda: threading.Thread(target=self.engine.rescan_devices, daemon=True, name="mic-rescan").start())
-        h.addWidget(r)
         ab = QPushButton("About"); ab.setToolTip("Version, credits and licenses"); ab.clicked.connect(self.show_about)
-        h.addWidget(ab)
+        hw += [r, ab]
+        if not self.compact:
+            for x in hw:
+                h.addWidget(x)
         self.refresh_mics()
         self._mic_sig, self._mic_sig_seen = device_signature(), 0
         self._micWatch = QTimer(self); self._micWatch.setInterval(1500); self._micWatch.timeout.connect(self._watch_mics); self._micWatch.start()
@@ -800,14 +867,18 @@ class MainWindow(QMainWindow):
         w = QWidget(); v = QVBoxLayout(w)
         info = QLabel("Record a long conversation - a meeting, an interview, a lecture - to an audio file and a time-stamped text transcript, "
                       "with who said what. Everything runs on this PC, so it works offline.")
-        info.setObjectName("hint"); info.setWordWrap(True); v.addWidget(info)
+        info.setObjectName("hint"); info.setWordWrap(True)
+        if not self.compact:
+            v.addWidget(info)
         self.micBanner = QFrame(); self.micBanner.setStyleSheet("QFrame { background:#4a1d1d; border:1px solid #ef4444; border-radius:8px; } QLabel { background:transparent; }")
         mb = QHBoxLayout(self.micBanner); mb.setContentsMargins(10, 8, 10, 8)
         self.micBannerText = QLabel(""); self.micBannerText.setWordWrap(True); self.micBannerText.setStyleSheet("color:#fecaca;")
         self.btnMicSettings = QPushButton("Windows microphone settings"); self.btnMicSettings.clicked.connect(lambda: _open_path("ms-settings:privacy-microphone"))
         self.btnMicSettings.setVisible(IS_WINDOWS)
         mb.addWidget(self.micBannerText, 1); mb.addWidget(self.btnMicSettings)
-        self.micBanner.hide(); v.addWidget(self.micBanner)
+        self.micBanner.hide()
+        if not self.compact:
+            v.addWidget(self.micBanner)
         row = FlowLayout(8)
         self.btnTrans = QPushButton("\u23fa Start transcribing"); self.btnTrans.setObjectName("primary")
         self.btnTrans.clicked.connect(lambda: threading.Thread(target=self.engine.toggle_transcribing, daemon=True).start())
@@ -824,10 +895,11 @@ class MainWindow(QMainWindow):
         self.transSpeakers.setToolTip("How many people speak in the recording. If you know, pick the number: it makes the speaker labels more reliable. "
                                       "Auto-detect works it out from the voices. Changing it later? Click Label speakers to redo the labels.")
         self.transSpeakers.activated.connect(self._speakers_picked)
-        for b in (self.btnTrans, self.btnTransFile, self.btnTransOpen, self.btnTransCopy):
-            row.addWidget(b)
-        row.addWidget(QLabel("Speakers")); row.addWidget(self.transSpeakers)
-        v.addLayout(row)
+        if not self.compact:
+            for b in (self.btnTrans, self.btnTransFile, self.btnTransOpen, self.btnTransCopy):
+                row.addWidget(b)
+            row.addWidget(QLabel("Speakers")); row.addWidget(self.transSpeakers)
+            v.addLayout(row)
         row2 = FlowLayout(8)
         self.btnOpenRec = QPushButton("Open an earlier recording..."); self.btnOpenRec.clicked.connect(self._open_recording)
         self.btnLabel = QPushButton("Label speakers"); self.btnLabel.clicked.connect(self._label_speakers)
@@ -838,19 +910,25 @@ class MainWindow(QMainWindow):
         self.btnNotesCopy = QPushButton("Copy notes"); self.btnNotesCopy.clicked.connect(lambda: QApplication.clipboard().setText(self._notesMd))
         self.btnNotesPdf = QPushButton("Open notes PDF"); self.btnNotesPdf.clicked.connect(self._open_notes_pdf)
         self.btnNotesPdf.setToolTip("The notes as a PDF (saved next to the transcript every time notes are made)")
-        for b in (self.btnOpenRec, self.btnLabel, self.btnRename, self.btnNotes, self.btnNotesCopy, self.btnNotesPdf):
-            row2.addWidget(b)
-        v.addLayout(row2)
-        self.meter = Meter(); self.meter.setAccessibleName("Microphone level"); v.addWidget(self.meter)
+        if not self.compact:
+            for b in (self.btnOpenRec, self.btnLabel, self.btnRename, self.btnNotes, self.btnNotesCopy, self.btnNotesPdf):
+                row2.addWidget(b)
+            v.addLayout(row2)
+        self.meter = Meter(); self.meter.setAccessibleName("Microphone level")
         self.transStatus = QLabel(_start_hint(self.s))
-        self.transStatus.setWordWrap(True); self.transStatus.setObjectName("hint"); v.addWidget(self.transStatus)
-        self.transView = QPlainTextEdit(); self.transView.setReadOnly(True); self.transView.setMinimumHeight(320)
+        self.transStatus.setWordWrap(True); self.transStatus.setObjectName("hint")
+        if not self.compact:
+            v.addWidget(self.meter); v.addWidget(self.transStatus)
+        self.transView = QPlainTextEdit(); self.transView.setReadOnly(True); self.transView.setMinimumHeight(100 if self.compact else 320)
         self.transView.setAccessibleName("Live transcript"); self.transView.setStyleSheet("font-size:11pt;")
         self.transView.setPlaceholderText("The transcript appears here, a piece at a time (about every 30 seconds of conversation).")
         self.notesView = QTextBrowser(); self.notesView.setAccessibleName("Meeting notes"); self.notesView.setStyleSheet("font-size:11pt;")
         self.notesView.setPlaceholderText("Notes appear here after you click Make notes (or automatically when a recording stops, if that is switched on in Settings).")
         self.transTabs = QTabWidget(); self.transTabs.addTab(self.transView, "Transcript"); self.transTabs.addTab(self.notesView, "Notes")
-        v.addWidget(self.transTabs, 1)
+        if self.compact:
+            self._compact_transcribe(v)
+        else:
+            v.addWidget(self.transTabs, 1)
         self._transFolder = ""
         self._notesMd = ""
         self._speakers: dict = {}
@@ -858,6 +936,88 @@ class MainWindow(QMainWindow):
         self._transcribing = False
         self._transTimer = QTimer(self); self._transTimer.setInterval(1000); self._transTimer.timeout.connect(self._tick_transcribe)
         return w
+
+    # short labels for the compact layout (the full wording stays in the tooltips)
+    _SHORT = {"btnTransFile": "Audio file...", "btnTransOpen": "Folder", "btnTransCopy": "Copy text", "btnOpenRec": "Earlier...",
+              "btnLabel": "Label speakers", "btnRename": "Rename...", "btnNotes": "Make notes", "btnNotesCopy": "Copy notes",
+              "btnNotesPdf": "Notes PDF"}
+
+    def _compact_transcribe(self, v: QVBoxLayout) -> None:
+        """Small touch screen: big buttons in a panel, the transcript beside them (landscape) or below them (portrait)."""
+        v.setContentsMargins(0, 4, 0, 0)
+        for name, text in self._SHORT.items():
+            b = getattr(self, name)
+            if not b.toolTip():
+                b.setToolTip(b.text())
+            b.setText(text)
+        self.btnTrans.setMinimumHeight(52)
+        self.btnTrans.setStyleSheet("font-size:13pt; font-weight:700;")
+        self._panel = QWidget()
+        pv = QVBoxLayout(self._panel); pv.setContentsMargins(0, 0, 0, 0); pv.setSpacing(6)
+        self._grid = QGridLayout(); self._grid.setSpacing(6)
+        pv.addWidget(self.micBanner); pv.addLayout(self._grid); pv.addWidget(self.meter); pv.addWidget(self.transStatus); pv.addStretch(1)
+        self._split = QBoxLayout(QBoxLayout.LeftToRight); self._split.setSpacing(10)
+        self._split.addWidget(self._panel, 0); self._split.addWidget(self.transTabs, 1)
+        v.addLayout(self._split, 1)
+        self._wide = None
+        self._arrange_compact(True)
+        self._place_header(True)
+
+    def _arrange_compact(self, wide: bool) -> None:
+        """Lay the compact panel out for a wide (landscape) or tall (portrait) window."""
+        if wide == self._wide:
+            return
+        self._wide = wide
+        g = self._grid
+        while g.count():
+            g.takeAt(0)
+        cols = 3 if wide else 2
+        spk = QWidget(); sl = QHBoxLayout(spk); sl.setContentsMargins(0, 0, 0, 0)
+        if getattr(self, "_spkBox", None) is not None:
+            self._spkBox.deleteLater()
+        self._spkBox = spk
+        lab = QLabel("Speakers"); lab.setProperty("nowrap", True); sl.addWidget(lab); sl.addWidget(self.transSpeakers, 1)
+        g.addWidget(self.btnTrans, 0, 0, 1, cols - 1 if wide else cols)
+        g.addWidget(spk, 0, cols - 1) if wide else g.addWidget(spk, 1, 0, 1, cols)
+        first = 1 if wide else 2
+        for i, b in enumerate((self.btnLabel, self.btnNotes, self.btnRename, self.btnTransCopy, self.btnNotesCopy, self.btnNotesPdf,
+                               self.btnOpenRec, self.btnTransFile, self.btnTransOpen)):
+            g.addWidget(b, first + i // cols, i % cols)
+        for c in range(3):
+            g.setColumnStretch(c, 1 if c < cols else 0)
+        self._split.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
+        self._panel.setFixedWidth(480) if wide else (self._panel.setMinimumWidth(0), self._panel.setMaximumWidth(16777215))
+
+    def _place_header(self, wide: bool) -> None:
+        """Compact layout: the status, Mic button and microphone list sit on the same row as the tabs when the screen is wide (saves a row
+        on a 400-pixel-high strip), and wrap above the tabs when it is upright."""
+        if getattr(self, "_root_layout", None) is None or wide == getattr(self, "_headWide", None):
+            return
+        self._headWide = wide
+        old = self._headBox
+        box = QWidget(); box.setObjectName("root")
+        lay = QHBoxLayout(box) if wide else FlowLayout(8)
+        if not wide:
+            box.setLayout(lay)
+        lay.setContentsMargins(0, 0, 4, 0)
+        for x in self._headerWidgets:
+            lay.addWidget(x)
+        if wide:
+            self.tabs.setCornerWidget(box, Qt.TopRightCorner)
+        else:
+            self.tabs.setCornerWidget(None, Qt.TopRightCorner)
+            self._root_layout.insertWidget(0, box)
+        box.show()
+        self._headBox = box
+        if old is not None:
+            old.hide(); old.deleteLater()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        if getattr(self, "compact", False) and getattr(self, "_grid", None) is not None:
+            w, h = self.width(), self.height()                         # the screen was turned (or the window resized): follow it
+            self._arrange_compact(w >= 760 and w >= h)                 # buttons beside the transcript
+            self._place_header(w >= 900 and w >= h)                    # status / Mic / microphone list on the tabs' row
 
     def _speakers_picked(self, _=None):
         """The speaker count on the Transcribe tab (0 = auto-detect).  Used when the current recording stops, and by Label speakers."""
@@ -931,7 +1091,7 @@ class MainWindow(QMainWindow):
         if not self._speakers:
             self.transStatus.setText("Click Label speakers first - there are no speakers to rename yet.")
             return
-        dlg = QDialog(self); dlg.setWindowTitle("Rename or merge speakers"); dlg.setStyleSheet(STYLE); dlg.setMinimumWidth(300)
+        dlg = QDialog(self); dlg.setWindowTitle("Rename or merge speakers"); dlg.setStyleSheet(_style()); dlg.setMinimumWidth(300)
         fl = QFormLayout(dlg); edits, merges = {}, {}
         info = QLabel("Give each speaker a name. If Transcriber split one person into two speakers, choose who they really are under \u201cSame person as\u201d.")
         info.setWordWrap(True); info.setObjectName("hint"); fl.addRow(info)
@@ -1159,6 +1319,14 @@ class MainWindow(QMainWindow):
             self.stAutostart.setEnabled(False)
             self.stAutostart.setToolTip("Only available in the installed program (not when Transcriber is run from the source folder).")
         v.addWidget(self.stAutostart)
+        lay = QHBoxLayout(); lay.addWidget(QLabel("Layout"))
+        self.stLayout = QComboBox()
+        self.stLayout.addItem("Automatic (compact on small screens)", "auto")
+        self.stLayout.addItem("Compact - small touch screens (big buttons, transcript beside them)", "compact")
+        self.stLayout.addItem("Normal", "normal")
+        self.stLayout.setCurrentIndex(max(0, self.stLayout.findData(getattr(self.s, "layout", "auto"))))
+        self.stLayout.setToolTip("Takes effect the next time Transcriber starts.")
+        lay.addWidget(self.stLayout, 1); v.addLayout(lay)
         self.btnDiag = QPushButton("Copy diagnostics"); self.btnDiag.setToolTip("Collects what Transcriber can see about your microphone and setup (no audio, no text) and copies it - paste it into a message when asking for help.")
         self.btnDiag.clicked.connect(self._copy_diagnostics)
         self.btnApply = QPushButton("Save settings"); self.btnApply.setObjectName("primary"); self.btnApply.clicked.connect(self._apply_settings)
@@ -1178,6 +1346,8 @@ class MainWindow(QMainWindow):
         s.transcribe_hotkey, s.mic_hotkey = self.hkTrans.value(), self.hkMic.value()
         s.transcribe_max_min, s.transcribe_keep_audio = self.stTransMax.value(), self.stTransKeep.isChecked()
         s.transcribe_pc_audio = self.stTransPc.isChecked()
+        layout_changed = s.layout != self.stLayout.currentData()
+        s.layout = self.stLayout.currentData()
         s.transcribe_label_speakers, s.transcribe_auto_notes = self.stTransLabel.isChecked(), self.stTransNotes.isChecked()
         s.transcribe_speaker_method = self.stTransMethod.currentData()
         for key, (ed, default) in self._notePromptEdits.items():                       # an unchanged prompt is stored as "" so future improvements to the built-in one apply
@@ -1199,7 +1369,7 @@ class MainWindow(QMainWindow):
             self.reload_models()
         if saved:
             self._flash_apply("\u2713 Saved", "#22c55e")
-            self.statusLabel.setText("Settings saved and applied")
+            self.statusLabel.setText("Settings saved and applied" + (" - the new layout appears when Transcriber next starts" if layout_changed else ""))
         else:
             self._flash_apply("Couldn't save", "#ef4444", 3500)
             self.statusLabel.setText(f"Settings applied, but they could not be saved to disk: {err}")

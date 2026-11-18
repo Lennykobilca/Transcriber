@@ -210,7 +210,7 @@ def main() -> int:
     apply_hotkeys()
     load_models()
     if "--background" not in sys.argv:                                                 # (started by Windows at log-in: stay in the tray)
-        win.show()
+        win.showMaximized() if win.compact else win.show()                            # (a small touch screen: use all of it)
         QTimer.singleShot(2500, win.offer_ai_setup)                                   # (once: "Set up the AI?" when the PC has no Ollama)
     code = app.exec()
     hk.shutdown()

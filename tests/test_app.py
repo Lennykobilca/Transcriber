@@ -104,3 +104,44 @@ def test_settings_has_the_one_click_ai_setup(window):
     from transcriber import ollama_local
     assert window.btnLlmSetup.text() == "Set up the AI (one click)..."
     assert window.btnAiRemove.isHidden() == (not ollama_local.is_installed())       # (only shown when Transcriber's own copy is there)
+
+
+def _compact_window(settings_dir):
+    from PySide6.QtWidgets import QApplication
+    from transcriber.config import Settings
+    from transcriber.engine import Engine
+    from transcriber.ui import Bridge, MainWindow
+    app = QApplication.instance() or QApplication([])
+    s = Settings(); s.layout = "compact"
+    return app, s, MainWindow(s, Engine(s, lambda k, v: None), Bridge(), lambda: None, lambda: None)
+
+
+def test_compact_layout_fits_a_1280_by_400_touch_screen_both_ways_up(settings_dir):
+    """A 7.9-inch 1280 x 400 strip (minus the desktop's top bar): every button is on screen without scrolling, sideways and upright."""
+    from PySide6.QtWidgets import QPushButton
+    app, s, w = _compact_window(settings_dir)
+    try:
+        assert w.compact
+        page = w.tabs.widget(0)
+        for size, header_on_tab_row in (((1280, 372), True), ((400, 1252), False), ((1280, 372), True)):
+            w.resize(*size); w.show()
+            for _ in range(5):
+                app.processEvents()
+            assert not page.verticalScrollBar().isVisible(), size                       # nothing pushed off the bottom
+            assert (w.tabs.cornerWidget() is not None) == header_on_tab_row, size
+            for b in (w.btnTrans, w.btnLabel, w.btnNotes, w.btnTransFile, w.btnTransOpen, w.btnMic):
+                assert b.isVisible() and b.height() >= 40, (size, b.text())             # finger-sized
+        assert w.btnTransFile.text() == "Audio file..." and "existing WAV" in w.btnTransFile.toolTip()
+    finally:
+        w.tray.hide(); w.deleteLater(); app.processEvents()
+
+
+def test_layout_choice_is_saved(settings_dir):
+    from transcriber.config import Settings
+    app, s, w = _compact_window(settings_dir)
+    try:
+        w.stLayout.setCurrentIndex(w.stLayout.findData("normal"))
+        w._apply_settings()
+        assert Settings.load().layout == "normal" and "next starts" in w.statusLabel.text()
+    finally:
+        w.tray.hide(); w.deleteLater(); app.processEvents()
