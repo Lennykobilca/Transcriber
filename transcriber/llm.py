@@ -83,6 +83,38 @@ def jetson_info() -> tuple[str, int]:
         return "", 0
 
 
+def total_memory_mb() -> int:
+    """The computer's memory (RAM) in MB, or 0 when it can't be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            ms = _MS(); ms.dwLength = ctypes.sizeof(_MS)
+            return ms.ullTotalPhys // (1024 * 1024) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)) else 0
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            return next(int(ln.split()[1]) for ln in f if ln.startswith("MemTotal:")) // 1024
+    except Exception:                                                              # noqa: BLE001
+        return 0
+
+
+LOW_MEMORY_MB = 8704                     # 8 GB computers (they report a little under 8192) and anything smaller
+
+
+def low_memory() -> bool:
+    """A computer where the notes model must not sit in memory while you record: a Jetson (its graphics chip shares the board's memory
+    with everything else) or any computer with 8 GB of memory or less.  There the model is loaded only while notes are written and
+    unloaded straight afterwards; elsewhere it is loaded at start and kept for 30 minutes, so notes start at once."""
+    if jetson_info()[0]:
+        return True
+    mb = total_memory_mb()
+    return 0 < mb <= LOW_MEMORY_MB
+
+
 def recommend_llm() -> tuple[str, str]:
     """(model, one-line reason) for this PC, from the graphics card memory."""
     board, shared = jetson_info()
@@ -178,6 +210,8 @@ class LLM:
             threading.Thread(target=self.ensure_server, daemon=True, name="ai-start").start()
 
     def shutdown(self) -> None:
+        if self.low_memory and self.s.llm_enabled:
+            self.unload()                                                               # (the system's Ollama would keep it loaded after we quit)
         self.local.stop()
 
     def ensure_server(self) -> bool:
@@ -293,7 +327,11 @@ class LLM:
             out = self.generate("Answer in at most five words.", "Say that you are ready.", 20, timeout=120).strip()
         except RuntimeError:
             return False, f"Ollama and the model are there, but the test request failed: {self.last_error or 'no reply'}"
-        return True, f"LLM ready. Test: “{out}”"
+        finally:
+            if self.low_memory:
+                self.unload()
+        return True, f"LLM ready. Test: “{out}”" + (" (this computer has little memory: the model is loaded only while notes are written)"
+                                                     if self.low_memory else "")
 
     def generate(self, system: str, user: str, max_tokens: int = 500, temperature: float = 0.2, timeout: float = 240) -> str:
         """One general chat request (used by the meeting-notes writer).  Raises RuntimeError when the model can't answer."""
@@ -304,7 +342,7 @@ class LLM:
         """(answer, cut_off): cut_off is True when the answer stopped because it reached max_tokens (so it is incomplete)."""
         try:
             resp = self._post("/api/chat", {
-                "model": self.model, "stream": False, "keep_alive": "30m", "think": False,
+                "model": self.model, "stream": False, "keep_alive": self.keep_alive, "think": False,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "options": {"temperature": temperature, "num_ctx": num_ctx, "repeat_penalty": 1.1, "num_predict": max_tokens},
             }, timeout)
@@ -313,11 +351,34 @@ class LLM:
             self.last_error = f"LLM request failed: {e}"
             raise RuntimeError(self.last_error) from e
 
+    @property
+    def keep_alive(self) -> str:
+        """How long Ollama keeps the model loaded after a request: 30 minutes normally; 5 minutes on a low-memory computer, where
+        Transcriber also unloads it itself as soon as the notes are written (the 5 minutes only cover the gaps between a notes job's requests)."""
+        return "5m" if self.low_memory else "30m"
+
+    @property
+    def low_memory(self) -> bool:
+        if getattr(self, "_low", None) is None:
+            self._low = low_memory()
+        return self._low
+
+    def unload(self) -> None:
+        """Take the model out of memory now (low-memory computers: after notes, after the setup test, when Transcriber quits)."""
+        try:
+            self._post("/api/generate", {"model": self.model, "keep_alive": 0}, 15)
+            print(f"[ai] '{self.model}' unloaded (frees its memory for recording)", flush=True)
+        except Exception:                                                              # noqa: BLE001 - not running / not loaded: nothing to free
+            pass
+
     def warmup(self) -> None:
+        if self.low_memory:                                                             # (it would sit in memory while you record: loaded for notes only)
+            print("[ai] low-memory computer: the notes model is loaded only while notes are written", flush=True)
+            return
         if ollama_local.is_installed():
             self.ensure_server()                                                        # (Transcriber's own Ollama may not be running yet)
         try:
-            self._post("/api/generate", {"model": self.model, "prompt": "", "keep_alive": "30m", "options": {"num_ctx": NUM_CTX}}, 60)
+            self._post("/api/generate", {"model": self.model, "prompt": "", "keep_alive": self.keep_alive, "options": {"num_ctx": NUM_CTX}}, 60)
         except Exception:
             return
         share = self.gpu_share()

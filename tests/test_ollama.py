@@ -169,3 +169,61 @@ def test_transcribers_own_copy_is_used_when_the_installed_ollama_runs_on_the_pro
     monkeypatch.setattr(o.Path, "home", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(o, "MODELS", tmp_path / "own_models")
     assert o.models_dir() == models
+
+
+# ---- 8 GB computers and Jetsons: the notes model is in memory only while notes are written
+def test_low_memory_means_a_jetson_or_8_gb_or_less(monkeypatch):
+    from transcriber import llm as L
+    monkeypatch.setattr(L, "jetson_info", lambda: ("NVIDIA Jetson Orin Nano Super", 7546))
+    assert L.low_memory()
+    monkeypatch.setattr(L, "jetson_info", lambda: ("", 0))
+    for mb, low in ((7900, True), (8192, True), (16000, False), (65000, False), (0, False)):
+        monkeypatch.setattr(L, "total_memory_mb", lambda mb=mb: mb)
+        assert L.low_memory() is low, mb
+
+
+def _recording_llm(monkeypatch, low):
+    s = Settings(); s.llm_enabled = True; s.llm_model = "qwen3:4b-instruct"
+    llm = LLM(s)
+    llm._low = low
+    calls = []
+
+    def post(path, body, timeout):
+        calls.append((path, body))
+        return {"message": {"content": "- a point"}, "done_reason": "stop"}
+    monkeypatch.setattr(llm, "_post", post)
+    monkeypatch.setattr(llm, "gpu_share", lambda: None)
+    monkeypatch.setattr(o, "is_installed", lambda: False)
+    return llm, calls
+
+
+def test_on_a_low_memory_computer_the_model_is_not_loaded_at_start_and_is_unloaded_after_use(monkeypatch):
+    llm, calls = _recording_llm(monkeypatch, low=True)
+    llm.warmup()
+    assert calls == []                                                             # nothing loaded while you record
+    llm.generate("sys", "user")
+    assert calls[-1][1]["keep_alive"] == "5m"
+    llm.unload()
+    assert calls[-1] == ("/api/generate", {"model": "qwen3:4b-instruct", "keep_alive": 0})
+    calls.clear(); llm.shutdown()
+    assert calls == [("/api/generate", {"model": "qwen3:4b-instruct", "keep_alive": 0})]   # quitting frees it too
+
+
+def test_on_a_normal_computer_the_model_is_loaded_at_start_and_kept(monkeypatch):
+    llm, calls = _recording_llm(monkeypatch, low=False)
+    llm.warmup()
+    assert calls and calls[0][1]["keep_alive"] == "30m"
+    calls.clear(); llm.shutdown()
+    assert calls == []
+
+
+def test_notes_give_the_memory_back_when_they_finish_or_fail(monkeypatch, tmp_path):
+    from transcriber import engine as E
+    eng = E.Engine(Settings(), lambda k, v: None)
+    unloads = []
+    eng.llm = SimpleNamespace(low_memory=True, unload=lambda: unloads.append(1))
+    (tmp_path / "transcript.txt").write_text("[0:00:01] hello there", "utf-8")
+    monkeypatch.setattr(E.notes_mod, "make_notes", lambda *a, **k: "# Notes")
+    assert eng._make_notes(tmp_path) and unloads == [1]
+    monkeypatch.setattr(E.notes_mod, "make_notes", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no model")))
+    assert not eng._make_notes(tmp_path) and unloads == [1, 1]

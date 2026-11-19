@@ -350,6 +350,9 @@ class Engine:
         except RuntimeError as e:
             self.emit("error", f"Notes: {e}")
             return False
+        finally:
+            if self.llm.low_memory:
+                self.llm.unload()                                                      # (low-memory computer: give the memory back for recording)
         (folder / "notes.md").write_text(md, "utf-8")
         self.emit("transcribe_notes", {"folder": str(folder), "text": md})
         self.emit("transcribe_progress", "Notes saved (notes.md)")
