@@ -78,6 +78,7 @@ QCheckBox::indicator:checked { background: #4a63d6; border-color: #4a63d6; image
 QRadioButton::indicator:checked { background: #4a63d6; border-color: #4a63d6; }
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: #5b6070; }
 QLabel#hint { color: #8d93a3; }
+QLabel#liveStatus { color: #e6e8ee; font-size: 11pt; }
 """
 
 
@@ -958,8 +959,12 @@ class MainWindow(QMainWindow):
                 row2.addWidget(b)
             v.addLayout(row2)
         self.meter = Meter(); self.meter.setAccessibleName("Microphone level")
-        self.transStatus = QLabel(_start_hint(self.s))
-        self.transStatus.setWordWrap(True); self.transStatus.setObjectName("hint")
+        if self.compact:                                               # (small screen: above the transcript, always 2 lines - see _compact_transcribe)
+            self.transStatus = StableLabel(_start_hint(self.s), lines=2, keep="head"); self.transStatus.setObjectName("liveStatus")
+        else:
+            self.transStatus = QLabel(_start_hint(self.s))
+            self.transStatus.setWordWrap(True); self.transStatus.setObjectName("hint")
+        self.transStatus.setAccessibleName("Recording and notes status")
         if not self.compact:
             v.addWidget(self.meter); v.addWidget(self.transStatus)
         self.transView = QPlainTextEdit(); self.transView.setReadOnly(True); self.transView.setMinimumHeight(100 if self.compact else 320)
@@ -998,9 +1003,11 @@ class MainWindow(QMainWindow):
         self._panel = QWidget()
         pv = QVBoxLayout(self._panel); pv.setContentsMargins(0, 0, 0, 0); pv.setSpacing(6)
         self._grid = QGridLayout(); self._grid.setSpacing(6)
-        pv.addWidget(self.micBanner); pv.addLayout(self._grid); pv.addWidget(self.meter); pv.addWidget(self.transStatus); pv.addStretch(1)
+        pv.addWidget(self.micBanner); pv.addLayout(self._grid); pv.addWidget(self.meter); pv.addStretch(1)
+        out = QWidget(); ov = QVBoxLayout(out); ov.setContentsMargins(0, 0, 0, 0); ov.setSpacing(2)
+        ov.addWidget(self.transStatus); ov.addWidget(self.transTabs, 1)                # the timer / "Writing notes..." right above the output
         self._split = QBoxLayout(QBoxLayout.LeftToRight); self._split.setSpacing(10)
-        self._split.addWidget(self._panel, 0); self._split.addWidget(self.transTabs, 1)
+        self._split.addWidget(self._panel, 0); self._split.addWidget(out, 1)
         v.addLayout(self._split, 1)
         self._wide = None
         self._arrange_compact(True)
@@ -1159,7 +1166,10 @@ class MainWindow(QMainWindow):
         t = self.engine.transcriber
         if t is None or not t.running:
             return
-        self.transStatus.setText(f"\u23fa Recording {_hms(t.elapsed)} - {t.progress_text()}\nSaving to: {self._transFolder}")
+        if self.compact:                                                                # (2 short lines: the timer first)
+            self.transStatus.setText(f"\u23fa Recording {_hms(t.elapsed)}\n{t.progress_text()}")
+        else:
+            self.transStatus.setText(f"\u23fa Recording {_hms(t.elapsed)} - {t.progress_text()}\nSaving to: {self._transFolder}")
 
     def _pick_audio_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose a WAV recording", "", "WAV audio (*.wav)")

@@ -213,6 +213,28 @@ def test_compact_window_asks_to_fill_the_screen_again_once_it_is_showing(setting
         w.tray.hide(); w.deleteLater(); app.processEvents()
 
 
+def test_compact_status_line_with_the_timer_sits_right_above_the_transcript(settings_dir):
+    app, s, w = _compact_window(settings_dir)
+
+    class Recording:
+        running, elapsed = True, 83.0
+        def progress_text(self): return "2 piece(s) transcribed - 51 words so far"
+    try:
+        w.resize(1280, 372); w.show()
+        for _ in range(5):
+            app.processEvents()
+        st, tabs = w.transStatus, w.transTabs
+        assert st.parentWidget() is tabs.parentWidget() and st.isVisible()           # in the output column, not the button panel
+        assert st.mapTo(w, st.rect().bottomLeft()).y() <= tabs.mapTo(w, tabs.rect().topLeft()).y()
+        w.engine.transcriber = Recording(); w._tick_transcribe()
+        assert st.text().startswith("⏺ Recording 0:01:23")
+        w.engine.transcriber = None
+        w._transcribe_event("transcribe_progress", "Writing notes: part 1 of 1...")
+        assert st.text() == "Writing notes: part 1 of 1..."
+    finally:
+        w.tray.hide(); w.deleteLater(); app.processEvents()
+
+
 def test_layout_choice_is_saved(settings_dir):
     from transcriber.config import Settings
     app, s, w = _compact_window(settings_dir)
