@@ -39,6 +39,7 @@ class Settings:
     llm_url: str = "http://localhost:11434"
     llm_model: str = ""                  # "" = automatic: the model recommended for this PC's graphics card (llm.recommend_llm)
     mic_plan: dict = field(default_factory=dict)   # microphone name -> index of the way of opening it that actually delivers sound
+    mic_channel: dict = field(default_factory=dict)  # microphone name -> channel to record (0 = first); not there = automatic
     layout: str = "auto"               # auto / compact (small touch screens: big buttons, transcript beside them) / normal
     window_w: int = 0                 # remembered main-window size (0 = default, fitted to the screen)
     window_h: int = 0

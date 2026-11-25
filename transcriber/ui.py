@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, Q
 from . import __version__, hotkeys
 from . import notes as notes_prompts
 from .asr import MODELS
-from .audio import default_input_name, device_signature, list_input_devices
+from .audio import channel_count, default_input_name, device_signature, known_channel, list_input_devices
 from .config import APP_NAME, Settings
 from .engine import Engine
 
@@ -65,6 +65,7 @@ QPushButton { background: #232733; border: 1px solid #323847; border-radius: 6px
 QPushButton:hover { background: #2b3040; }
 QPushButton:checked { background: #4a63d6; border-color: #6c8cff; color: white; }
 QPushButton#primary { background: #4a63d6; border-color: #6c8cff; color: white; }
+QPushButton#primary[recording="true"] { background: #7c3aed; border-color: #a78bfa; color: white; }
 QPushButton#danger { color: #ff7b7b; }
 QHeaderView::section { background: #1b1e26; color: #8d93a3; border: none; padding: 6px; }
 QTableWidget { gridline-color: #262a33; }
@@ -317,6 +318,28 @@ class FitCombo(_QComboBox):
 
 
 QCheckBox, QPushButton, QComboBox = WrapCheckBox, WrapButton, FitCombo    # every check box, button and drop-down in this module shrinks / wraps
+
+
+class _ScrollPastChoices(QObject):
+    """Scrolling the Settings page (mouse wheel, touchpad, or a touch screen that sends wheel events) must not change a drop-down list or a
+    number box it happens to pass over - on a touch screen that silently changed settings.  Such a control only takes the wheel once it
+    has been tapped; until then the wheel scrolls the page."""
+
+    def __init__(self, area: QScrollArea):
+        super().__init__(area)
+        self._area = area
+        from PySide6.QtWidgets import QAbstractSpinBox
+        for w in area.widget().findChildren(QWidget):
+            if isinstance(w, (QComboBox, QAbstractSpinBox)):
+                w.setFocusPolicy(Qt.StrongFocus)                                         # (not focused just by the wheel passing over)
+                w.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        if ev.type() == QEvent.Wheel and not obj.hasFocus():
+            QApplication.sendEvent(self._area.verticalScrollBar(), ev)
+            return True
+        return False
 
 
 class StableLabel(QLabel):
@@ -622,6 +645,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._scrolled(self._transcribe_tab()), "Transcribe")
         box = QWidget(); bl = QVBoxLayout(box); bl.setContentsMargins(0, 0, 0, 0); bl.setSpacing(6)        # Save stays pinned bottom-right
         settings_area = self._scrolled(self._settings_tab())
+        self._wheelGuard = _ScrollPastChoices(settings_area)
         if self.compact:                                               # touch: drag the page with a finger to scroll it
             from PySide6.QtWidgets import QScroller
             QScroller.grabGesture(settings_area.viewport(), QScroller.LeftMouseButtonGesture)
@@ -635,13 +659,13 @@ class MainWindow(QMainWindow):
         self.tray = QSystemTrayIcon(_icon("#fbbf24"), self)
         self.tray.setToolTip(f"{APP_NAME} - loading...")
         menu = QMenu()
-        for text, fn in (("Show Transcriber", self.showNormal), ("Microphone on / off (hard switch)", engine.toggle_mic_muted),
+        for text, fn in (("Show Transcriber", self.show_window), ("Microphone on / off (hard switch)", engine.toggle_mic_muted),
                          ("Start / stop recording", lambda: threading.Thread(target=engine.toggle_transcribing, daemon=True).start()),
                          ("About Transcriber (credits and licenses)", self.show_about),
                          ("Quit", self.quit)):
             a = QAction(text, self); a.triggered.connect(fn); menu.addAction(a)
         self.tray.setContextMenu(menu); self.tray.activated.connect(
-            lambda r: self.showNormal() if r == QSystemTrayIcon.Trigger else None)
+            lambda r: self.show_window() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()
         self._refresh_tray()
         self.setStyleSheet(_style())
@@ -711,10 +735,29 @@ class MainWindow(QMainWindow):
         i = self.micCombo.findData(self.s.mic_device)
         self.micCombo.setCurrentIndex(max(0, i))
         self.micCombo.blockSignals(False)
+        self._fill_mic_channels()
 
     def change_mic(self, _):
         self.engine.set_device(self.micCombo.currentData())
         self.s.save()
+        self._fill_mic_channels()
+
+    def _fill_mic_channels(self) -> None:
+        """Settings > Recording > Microphone channel, for the microphone chosen at the top: Automatic, or one of its channels."""
+        cb = getattr(self, "stMicChan", None)
+        if cb is None:
+            return
+        name = self.s.mic_device or ""
+        n, best = channel_count(name), known_channel(name or default_input_name())
+        cb.blockSignals(True); cb.clear()
+        cb.addItem("Automatic (recommended)" + (f" - channel {best + 1}, the best one for this microphone" if best is not None and n > best else ""), -1)
+        for c in range(n if n > 1 else 0):
+            cb.addItem(f"Channel {c + 1}" + (" (the best one for this microphone)" if c == best else ""), c)
+        cb.setCurrentIndex(max(0, cb.findData(int(self.s.mic_channel.get(name, -1)))))
+        cb.setEnabled(n > 1)
+        cb.setToolTip("Microphones with several channels (microphone arrays) can send a different version of the sound on each. Automatic "
+                      "picks the clearest one that isn't cut off on loud speech. Choose a channel only if speakers are not being told apart.")
+        cb.blockSignals(False)
 
     @staticmethod
     def _scrolled(page: QWidget) -> QScrollArea:
@@ -1134,6 +1177,9 @@ class MainWindow(QMainWindow):
             running = bool(payload.get("running"))
             self._transcribing = running
             self._transFolder = payload.get("folder", self._transFolder)
+            if not payload.get("file"):                                                 # purple while recording, blue again when stopped
+                self.btnTrans.setProperty("recording", running)
+                self.btnTrans.style().unpolish(self.btnTrans); self.btnTrans.style().polish(self.btnTrans)
             if running:
                 self.transView.clear()
                 self.btnTrans.setText("\u23f9 Stop transcribing"); self.btnTransFile.setEnabled(False)
@@ -1197,6 +1243,17 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self.transStatus.setText(f"Couldn't open the PDF: {e}")
 
+    def show_window(self) -> None:
+        """Bring the window up: filling the screen in the compact layout (a small touch screen), as it was left otherwise.  Some window
+        managers (GNOME on a Jetson) ignore "maximized" when it is asked for before the window is on screen, so it is asked again once
+        the window is showing."""
+        if not self.compact:
+            self.showNormal()
+            return
+        self.show(); self.raise_(); self.activateWindow()
+        for ms in (200, 1000):
+            QTimer.singleShot(ms, lambda: None if self.isMaximized() or not self.isVisible() else self.showMaximized())
+
     def _remember_size(self):
         if not self.isMaximized() and not self.isMinimized():
             self.s.window_w, self.s.window_h = self.width(), self.height()
@@ -1234,6 +1291,7 @@ class MainWindow(QMainWindow):
         self.stTransMethod.addItem("Speaker detection: basic (built in, faster, less accurate)", "basic")
         self.stTransMethod.setCurrentIndex(max(0, self.stTransMethod.findData(self.s.transcribe_speaker_method)))
         self.stTransNotes = QCheckBox("Write notes (bullet points and a summary) when a recording stops - needs the LLM switched on"); self.stTransNotes.setChecked(self.s.transcribe_auto_notes)
+        self.stMicChan = QComboBox(); self._fill_mic_channels()
         if IS_WINDOWS:
             f2.addRow("Start / stop recording", self.hkTrans); f2.addRow("Microphone ON / OFF (hard switch)", self.hkMic)
         else:                                                          # (global hotkeys need root on Linux and don't work under Wayland)
@@ -1241,6 +1299,7 @@ class MainWindow(QMainWindow):
             nohk = QLabel("Keyboard shortcuts aren't available on Linux - use the buttons or the tray icon. (You can also add a shortcut in "
                           "your desktop's keyboard settings that runs: transcriber)")
             nohk.setObjectName("hint"); nohk.setWordWrap(True); f2.addRow(nohk)
+        f2.addRow("Microphone channel", self.stMicChan)
         f2.addRow("Recording stops by itself after", self.stTransMax); f2.addRow("", self.stTransKeep); f2.addRow("", self.stTransPc)
         f2.addRow("", self.stTransLabel); f2.addRow("", self.stTransMethod); f2.addRow("", self.stTransNotes)     # (the number of speakers is on the Transcribe tab)
         v.addWidget(rec)
@@ -1346,6 +1405,14 @@ class MainWindow(QMainWindow):
         s.transcribe_hotkey, s.mic_hotkey = self.hkTrans.value(), self.hkMic.value()
         s.transcribe_max_min, s.transcribe_keep_audio = self.stTransMax.value(), self.stTransKeep.isChecked()
         s.transcribe_pc_audio = self.stTransPc.isChecked()
+        mic, ch = s.mic_device or "", self.stMicChan.currentData()
+        mic_changed = ch is not None and int(s.mic_channel.get(mic, -1)) != ch
+        if mic_changed:
+            if ch < 0:
+                s.mic_channel.pop(mic, None)
+            else:
+                s.mic_channel[mic] = int(ch)
+            s.mic_plan.pop(mic, None)                                                   # (its ways of opening it are counted afresh)
         layout_changed = s.layout != self.stLayout.currentData()
         s.layout = self.stLayout.currentData()
         s.transcribe_label_speakers, s.transcribe_auto_notes = self.stTransLabel.isChecked(), self.stTransNotes.isChecked()
@@ -1367,6 +1434,8 @@ class MainWindow(QMainWindow):
             self.transStatus.setText(_start_hint(s))
         if reload:
             self.reload_models()
+        if mic_changed and not self._transcribing:
+            self.engine.start_mic()                                                     # (while recording: from the next time the microphone opens)
         if saved:
             self._flash_apply("\u2713 Saved", "#22c55e")
             self.statusLabel.setText("Settings saved and applied" + (" - the new layout appears when Transcriber next starts" if layout_changed else ""))

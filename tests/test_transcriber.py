@@ -47,6 +47,69 @@ def test_microphone_list_matches_windows(monkeypatch):
     assert audio._resolve_device("Microphone Array (Realtek") == 1 or audio._resolve_device("Microphone Array (Realtek") == 5   # older truncated name still maps
 
 
+def test_respeaker_xvf3800_records_its_right_channel(monkeypatch):
+    """The reSpeaker XVF3800's left channel clips; its right channel is opened first and is the one recorded."""
+    from transcriber import audio
+    monkeypatch.setattr(audio, "IS_WINDOWS", False)
+    apis = [{"name": "ALSA", "default_input_device": 0}]
+    devs = [dict(name="reSpeaker XVF3800 4-Mic Array: USB Audio (hw:0,0)", hostapi=0, max_input_channels=2, default_samplerate=16000),
+            dict(name="HDA Intel PCH: ALC892 Analog (hw:1,0)", hostapi=0, max_input_channels=2, default_samplerate=44100)]
+    monkeypatch.setattr(audio.sd, "query_hostapis", lambda *a: apis if not a else apis[a[0]])
+    monkeypatch.setattr(audio.sd, "query_devices", lambda *a, **k: devs if not a else devs[a[0]])
+    m = audio.Mic(lambda b: None)
+    label, dev, kw = m.plan("reSpeaker XVF3800 4-Mic Array: USB Audio (hw:0,0)")[0]
+    assert dev == 0 and kw == dict(rate=16000, channels=2, use_channel=1) and "channel 2 of 2" in label
+    assert all("use_channel" not in kw for _, _, kw in m.plan("HDA Intel PCH: ALC892 Analog (hw:1,0)"))     # other microphones: as before
+
+    got = []
+    m = audio.Mic(got.append)
+    m._rate, m._use_channel = 16000, 1
+    left, right = np.full(audio.BLOCK, 0.9, np.float32), np.full(audio.BLOCK, 0.2, np.float32)
+    m._callback(np.stack([left, right], axis=1), audio.BLOCK, None, None)
+    assert len(got) == 1 and np.allclose(got[0], 0.2)                               # the right channel, though the left is louder
+
+
+def test_a_channel_chosen_in_settings_comes_before_the_known_best_one(monkeypatch):
+    from transcriber import audio
+    monkeypatch.setattr(audio, "IS_WINDOWS", False)
+    apis = [{"name": "ALSA", "default_input_device": 0}]
+    devs = [dict(name="reSpeaker XVF3800 4-Mic Array: USB Audio (hw:0,0)", hostapi=0, max_input_channels=2, default_samplerate=16000)]
+    monkeypatch.setattr(audio.sd, "query_hostapis", lambda *a: apis if not a else apis[a[0]])
+    monkeypatch.setattr(audio.sd, "query_devices", lambda *a, **k: devs if not a else devs[a[0]])
+    m = audio.Mic(lambda b: None)
+    m.channel = 0
+    label, _, kw = m.plan(devs[0]["name"])[0]
+    assert kw["use_channel"] == 0 and "chosen in Settings" in label
+    assert audio.channel_count(devs[0]["name"]) == 2
+
+
+def test_automatic_channel_avoids_a_clipping_channel_and_does_not_flip_flop():
+    """A microphone array with no known best channel: the loud channel that keeps hitting the top loses to a clean one, and a channel
+    that is only a little louder for a moment doesn't make the recording jump between channels."""
+    from transcriber import audio
+    rng = np.random.default_rng(1)
+    m = audio.Mic(lambda b: None)
+    m._rate = 16000
+
+    def feed(blocks, gains, clip_ch=None):
+        picked = []
+        for _ in range(blocks):
+            x = rng.standard_normal((audio.BLOCK, len(gains))).astype(np.float32) * np.array(gains, np.float32)
+            if clip_ch is not None:
+                x[::40, clip_ch] = 1.0                                              # 2.5 % of its samples at the top
+            m._callback(np.clip(x, -1, 1), audio.BLOCK, None, None)
+            picked.append(m._cur_ch)
+        return picked
+    assert feed(150, [0.3, 0.15], clip_ch=0)[-1] == 1                               # louder, but clipping -> the clean channel
+    m._cur_ch, m._ch_energy, m._ch_clip = None, np.zeros(8), np.zeros(8)
+    assert feed(100, [0.1, 0.12])[-1] in (0, 1)
+    first = m._cur_ch
+    assert set(feed(100, [0.12, 0.1] if first == 1 else [0.1, 0.12])) == {first}   # the other one 1.6 dB louder: stays put
+    other = 1 - first
+    gains = [0.0, 0.0]; gains[other], gains[first] = 0.3, 0.05                     # the other one now clearly (15 dB) better: moves
+    assert feed(200, gains)[-1] == other
+
+
 def test_transcribe_helpers(tmp_path):
     import wave
     import numpy as np

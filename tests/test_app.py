@@ -106,6 +106,65 @@ def test_settings_has_the_one_click_ai_setup(window):
     assert window.btnAiRemove.isHidden() == (not ollama_local.is_installed())       # (only shown when Transcriber's own copy is there)
 
 
+def test_transcribe_button_is_purple_while_recording_and_blue_again_after(window):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    window.resize(900, 680); window.show(); window.tabs.setCurrentIndex(0)
+
+    def colour():
+        app.processEvents()
+        b = window.btnTrans
+        return b.grab().toImage().pixelColor(8, b.height() // 2).name()
+    blue = colour()
+    window._transcribe_event("transcribe_state", {"running": True, "folder": ""})
+    assert window.btnTrans.text().endswith("Stop transcribing") and colour() == "#7c3aed"
+    window._transcribe_event("transcribe_state", {"running": False, "folder": ""})
+    assert window.btnTrans.text().endswith("Start transcribing") and colour() == blue == "#4a63d6"
+    window._transcribe_event("transcribe_state", {"running": True, "folder": "", "file": True})   # an audio file: not a recording
+    assert colour() == blue
+    window._transcribe_event("transcribe_state", {"running": False, "folder": ""})
+
+
+def test_microphone_channel_setting_is_kept_per_microphone(window, monkeypatch):
+    from transcriber import ui
+    from transcriber.config import Settings
+    monkeypatch.setattr(ui, "channel_count", lambda name: 2)
+    monkeypatch.setattr(window.engine, "start_mic", lambda: None)
+    window.s.mic_device = "reSpeaker XVF3800 4-Mic Array: USB Audio (hw:0,0)"
+    window._fill_mic_channels()
+    cb = window.stMicChan
+    assert [cb.itemData(i) for i in range(cb.count())] == [-1, 0, 1] and "channel 2" in cb.itemText(0) and cb.isEnabled()
+    cb.setCurrentIndex(cb.findData(0)); window._apply_settings()
+    assert Settings.load().mic_channel == {window.s.mic_device: 0}
+    cb.setCurrentIndex(cb.findData(-1)); window._apply_settings()
+    assert Settings.load().mic_channel == {}
+    monkeypatch.setattr(ui, "channel_count", lambda name: 1)
+    window._fill_mic_channels()
+    assert cb.count() == 1 and not cb.isEnabled()                                   # a plain one-channel microphone: nothing to choose
+
+
+def test_scrolling_settings_does_not_change_a_drop_down_it_passes_over(window):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    window.resize(900, 400); window.show(); window.tabs.setCurrentIndex(1); app.processEvents()
+    cb = window.stTransMethod
+    before = cb.currentIndex()
+
+    def wheel(w):
+        ev = QWheelEvent(QPointF(5, 5), QPointF(w.mapToGlobal(QPoint(5, 5))), QPoint(0, 0), QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                         Qt.NoScrollPhase, False)
+        QApplication.sendEvent(w, ev); app.processEvents()
+    wheel(cb)
+    assert cb.currentIndex() == before                                              # passing over it: unchanged
+    cb.setFocus(); app.processEvents()
+    if cb.hasFocus():                                                               # (offscreen windows can't always take focus)
+        wheel(cb)
+        assert cb.currentIndex() != before                                          # tapped first: the wheel changes it
+        cb.setCurrentIndex(before)
+
+
 def _compact_window(settings_dir):
     from PySide6.QtWidgets import QApplication
     from transcriber.config import Settings
@@ -132,6 +191,24 @@ def test_compact_layout_fits_a_1280_by_400_touch_screen_both_ways_up(settings_di
             for b in (w.btnTrans, w.btnLabel, w.btnNotes, w.btnTransFile, w.btnTransOpen, w.btnMic):
                 assert b.isVisible() and b.height() >= 40, (size, b.text())             # finger-sized
         assert w.btnTransFile.text() == "Audio file..." and "existing WAV" in w.btnTransFile.toolTip()
+    finally:
+        w.tray.hide(); w.deleteLater(); app.processEvents()
+
+
+def test_compact_window_asks_to_fill_the_screen_again_once_it_is_showing(settings_dir, monkeypatch):
+    """GNOME on a Jetson ignores "maximized" asked for before the window is on screen: show_window asks again once it is showing."""
+    import time
+    from transcriber.ui import MainWindow
+    asked = []
+    monkeypatch.setattr(MainWindow, "showMaximized", lambda self: asked.append(time.monotonic()))
+    app, s, w = _compact_window(settings_dir)
+    try:
+        start = time.monotonic()
+        w.show_window()
+        assert w.isVisible() and not asked                                          # shown first ...
+        while time.monotonic() - start < 1.5:
+            app.processEvents(); time.sleep(0.02)
+        assert len(asked) == 2 and asked[0] - start >= 0.15                         # ... then asked to fill the screen (twice: it isn't, here)
     finally:
         w.tray.hide(); w.deleteLater(); app.processEvents()
 

@@ -89,6 +89,7 @@ class Engine:
             if dev and audio._resolve_device(dev) is None:               # unplugged: carry on with the default until it comes back
                 self.emit("status", f"'{dev}' isn't connected - using the system default microphone until it is")
                 dev = ""
+            self.mic.channel = int(self.s.mic_channel.get(dev, -1))                 # (Settings > Recording > Microphone channel)
             self.mic.start(dev, first=int(self.s.mic_plan.get(self.s.mic_device or '', 0)) if dev else 0)
             self._mic_started_at = time.time()
             self._mic_check_at = time.time() + 3.5                   # a few seconds from now: is anything actually arriving?
