@@ -118,10 +118,16 @@ def low_memory() -> bool:
 def recommend_llm() -> tuple[str, str]:
     """(model, one-line reason) for this PC, from the graphics card memory."""
     board, shared = jetson_info()
-    if board:                                                        # the speech model needs about 1 GB of the same memory
-        if shared >= 7000:
-            return "qwen3:4b-instruct", f"{board}, {round(shared / 1024)} GB shared memory: a mid-size model fits next to the speech model"
-        return "qwen2.5:1.5b-instruct", f"{board}, {round(shared / 1024)} GB shared memory: a light model leaves room for the speech model"
+    if board:
+        # Shared ("unified") memory: the desktop, the screen, Transcriber with its speech model and the notes model all live in it.  Measured
+        # on an 8 GB Orin Nano with its touch screen: about 4.2 GB is left with Transcriber running.  qwen3:4b-instruct needs 3.5-3.8 GB
+        # while it writes (that left a few hundred MB and the board started swapping and froze); qwen2.5:1.5b-instruct needs 1.3 GB.
+        gb = round(shared / 1024)
+        if shared <= LOW_MEMORY_MB:
+            return "qwen2.5:1.5b-instruct", f"{board}, {gb} GB shared memory: a light model leaves room for the desktop and the speech model"
+        if shared < 24 * 1024:
+            return "qwen3:4b-instruct", f"{board}, {gb} GB shared memory: a mid-size model fits next to the speech model"
+        return "qwen3:8b", f"{board}, {gb} GB shared memory: room for the best model"
     name, mb = gpu_info()
     if mb >= 7500:
         return "qwen3:8b", f"{name}, {mb // 1024} GB: room for the best model"

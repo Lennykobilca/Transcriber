@@ -47,6 +47,7 @@ Recordings, settings and your voice profile are kept when you uninstall: `%APPDA
 Every recording gets its own folder in `%APPDATA%\Transcriber\transcripts`: `recording.wav`, `sources.npz` (calls: how loud each side was), `transcript.txt`, `transcript_speakers.txt`, `notes.md` and `notes.pdf`.
 
 **Notes** need [Ollama](https://ollama.com): *Settings -> Notes LLM -> Set up the AI (one click)* starts it and downloads the model for you. On a computer with 8 GB of memory or less, or any Jetson (where the graphics chip shares that memory), the model is loaded only while notes are written and unloaded straight afterwards and when Transcriber quits, so it never takes memory away from a recording; the first notes then take a few seconds longer to start. Elsewhere it is loaded at start and kept for 30 minutes.
+The model it picks by itself follows the memory: on a Jetson, where the desktop, Transcriber and the notes model share one memory, an 8 GB board gets the light `qwen2.5:1.5b-instruct` (about 1.3 GB while writing; the 4B model left the board too little and it froze), 16 GB `qwen3:4b-instruct`, 32 GB and up `qwen3:8b`. Any model typed in Settings is used instead.
 On Windows, when the PC has no Ollama, it downloads Transcriber's own copy instead (only the parts this PC's graphics card needs, from
 Ollama's official GitHub release, into `%APPDATA%\Transcriber\ollama`; it runs privately on port 11440 while Transcriber is open and
 *Remove Transcriber's AI engine* deletes it). It is also offered when an installed Ollama runs on the processor because it missed a

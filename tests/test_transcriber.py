@@ -328,6 +328,11 @@ def test_llm_recommendation_and_free_choice(monkeypatch):
     for mb, expect in ((12288, "qwen3:8b"), (8192, "qwen3:8b"), (6144, "qwen3:4b-instruct"), (4096, "qwen3:4b-instruct"), (2048, "qwen2.5:1.5b-instruct"), (0, "qwen2.5:1.5b-instruct")):
         monkeypatch.setattr(llm, "_gpu_cache", ("Test GPU" if mb else "", mb))
         assert llm.recommend_llm()[0] == expect, (mb, llm.recommend_llm())
+    for board_mb, expect in ((7546, "qwen2.5:1.5b-instruct"), (3800, "qwen2.5:1.5b-instruct"), (15600, "qwen3:4b-instruct"),
+                             (31000, "qwen3:8b"), (62000, "qwen3:8b")):                # Jetsons: shared memory (8 GB Orin Nano, 4 GB, 16 GB NX, 32 / 64 GB AGX)
+        monkeypatch.setattr(llm, "jetson_info", lambda b=board_mb: ("NVIDIA Jetson Test", b))
+        assert llm.recommend_llm()[0] == expect, (board_mb, llm.recommend_llm())
+    monkeypatch.setattr(llm, "jetson_info", lambda: ("", 0))
     s = Settings(); s.save = lambda: None
     m = llm.LLM(s)
     monkeypatch.setattr(llm, "_gpu_cache", ("Test GPU", 8192))
