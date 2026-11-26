@@ -1081,11 +1081,10 @@ class MainWindow(QMainWindow):
 
     def _folder_for_task(self):
         """The recording the buttons act on: the current / last one, or ask."""
-        from .transcribe import TRANSCRIPTS_DIR
+        from .transcribe import recordings_dir
         if self._transFolder and os.path.isdir(self._transFolder):
             return self._transFolder
-        os.makedirs(TRANSCRIPTS_DIR, exist_ok=True)
-        f = QFileDialog.getExistingDirectory(self, "Choose a recording folder", str(TRANSCRIPTS_DIR))
+        f = QFileDialog.getExistingDirectory(self, "Choose a recording folder", str(recordings_dir(self.s.recordings_dir)))
         if f:
             self._load_recording(f)
         return f or ""
@@ -1116,9 +1115,8 @@ class MainWindow(QMainWindow):
         self.transStatus.setText(f"Showing {p.name}")
 
     def _open_recording(self):
-        from .transcribe import TRANSCRIPTS_DIR
-        os.makedirs(TRANSCRIPTS_DIR, exist_ok=True)
-        f = QFileDialog.getExistingDirectory(self, "Choose a recording folder", str(TRANSCRIPTS_DIR))
+        from .transcribe import recordings_dir
+        f = QFileDialog.getExistingDirectory(self, "Choose a recording folder", str(recordings_dir(self.s.recordings_dir)))
         if f:
             self._load_recording(f)
 
@@ -1177,10 +1175,9 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.engine.transcribe_file, args=(path,), daemon=True).start()
 
     def _open_transcripts(self):
-        from .transcribe import TRANSCRIPTS_DIR
-        os.makedirs(TRANSCRIPTS_DIR, exist_ok=True)
+        from .transcribe import recordings_dir
         folder = self._transFolder
-        _open_path(folder if folder and os.path.isdir(folder) else str(TRANSCRIPTS_DIR))
+        _open_path(folder if folder and os.path.isdir(folder) else str(recordings_dir(self.s.recordings_dir)))
 
     def _transcribe_event(self, kind, payload):
         if kind == "transcribe_state":
@@ -1292,7 +1289,14 @@ class MainWindow(QMainWindow):
         self.hkMic = HotkeyEdit(self.bridge, "mic", self.s.mic_hotkey)
         self.stTransMax = QSpinBox(); self.stTransMax.setRange(0, 720); self.stTransMax.setSuffix(" min"); self.stTransMax.setSpecialValueText("no limit")
         self.stTransMax.setValue(self.s.transcribe_max_min)
-        self.stTransKeep = QCheckBox("Keep the audio recording (recording.wav) next to the transcript"); self.stTransKeep.setChecked(self.s.transcribe_keep_audio)
+        self.stTransKeep = QComboBox()
+        self.stTransKeep.addItem("Audio, transcript and notes", "all")
+        self.stTransKeep.addItem("Transcript and notes (no audio)", "text")
+        self.stTransKeep.addItem("Notes only", "notes")
+        self.stTransKeep.setCurrentIndex(self.stTransKeep.findData(
+            "all" if self.s.transcribe_keep_audio else "text" if self.s.transcribe_keep_transcript else "notes"))
+        self.stTransKeep.setToolTip("Notes only: the transcript is deleted once the notes are written - never before, so if the notes can't be "
+                                    "written (the LLM is off, say) the transcript is kept.")
         self.stTransPc = QCheckBox("Also record the computer's sound (the other people on a video or phone call - speakers or headset)")
         self.stTransPc.setChecked(self.s.transcribe_pc_audio)
         self.stTransLabel = QCheckBox("Work out who is speaking (analysed while you record, so it is ready almost as soon as you stop)"); self.stTransLabel.setChecked(self.s.transcribe_label_speakers)
@@ -1302,6 +1306,13 @@ class MainWindow(QMainWindow):
         self.stTransMethod.setCurrentIndex(max(0, self.stTransMethod.findData(self.s.transcribe_speaker_method)))
         self.stTransNotes = QCheckBox("Write notes (bullet points and a summary) when a recording stops - needs the LLM switched on"); self.stTransNotes.setChecked(self.s.transcribe_auto_notes)
         self.stMicChan = QComboBox(); self._fill_mic_channels()
+        self.stSaveTo = QLineEdit(); self.stSaveTo.setReadOnly(True); self._show_save_to(self.s.recordings_dir)
+        self.stSaveTo.setToolTip("New recordings are saved here, one folder each (audio, transcript, notes). Choose a OneDrive or Box folder "
+                                 "to reach them from other computers. Recordings you already have stay where they are.")
+        btnSaveTo = QPushButton("Choose..."); btnSaveTo.clicked.connect(self._choose_save_to)
+        btnSaveDef = QPushButton("Default"); btnSaveDef.setToolTip("Save recordings in Transcriber's own folder again")
+        btnSaveDef.clicked.connect(lambda: self._show_save_to(""))
+        saveRow = QHBoxLayout(); saveRow.addWidget(self.stSaveTo, 1); saveRow.addWidget(btnSaveTo); saveRow.addWidget(btnSaveDef)
         if IS_WINDOWS:
             f2.addRow("Start / stop recording", self.hkTrans); f2.addRow("Microphone ON / OFF (hard switch)", self.hkMic)
         else:                                                          # (global hotkeys need root on Linux and don't work under Wayland)
@@ -1310,7 +1321,8 @@ class MainWindow(QMainWindow):
                           "your desktop's keyboard settings that runs: transcriber)")
             nohk.setObjectName("hint"); nohk.setWordWrap(True); f2.addRow(nohk)
         f2.addRow("Microphone channel", self.stMicChan)
-        f2.addRow("Recording stops by itself after", self.stTransMax); f2.addRow("", self.stTransKeep); f2.addRow("", self.stTransPc)
+        f2.addRow("Save recordings to", saveRow)
+        f2.addRow("Recording stops by itself after", self.stTransMax); f2.addRow("Keep after each recording", self.stTransKeep); f2.addRow("", self.stTransPc)
         f2.addRow("", self.stTransLabel); f2.addRow("", self.stTransMethod); f2.addRow("", self.stTransNotes)     # (the number of speakers is on the Transcribe tab)
         v.addWidget(rec)
 
@@ -1408,13 +1420,31 @@ class MainWindow(QMainWindow):
         self.btnVoiceAdd.setEnabled(have)
         self.btnVoiceDel.setEnabled(have)
 
+    def _show_save_to(self, folder: str):
+        """Show the "Save recordings to" folder ("" = the default one, shown by its real path)."""
+        from .transcribe import TRANSCRIPTS_DIR
+        self._saveTo = folder
+        self.stSaveTo.setText(folder or f"{TRANSCRIPTS_DIR}  (default)")
+        self.stSaveTo.setCursorPosition(0)
+
+    def _choose_save_to(self):
+        from .transcribe import recordings_dir
+        f = QFileDialog.getExistingDirectory(self, "Save recordings to", self._saveTo or str(recordings_dir()))
+        if f:
+            from pathlib import Path
+            from .transcribe import TRANSCRIPTS_DIR
+            self._show_save_to("" if Path(f) == TRANSCRIPTS_DIR else os.path.normpath(f))
+
     def _apply_settings(self):
         s = self.s
         reload = (s.asr_model, s.asr_precision) != (self.stModel.currentData(), self.stPrec.currentData())
         s.asr_model, s.asr_precision = self.stModel.currentData(), self.stPrec.currentData()
         s.transcribe_hotkey, s.mic_hotkey = self.hkTrans.value(), self.hkMic.value()
-        s.transcribe_max_min, s.transcribe_keep_audio = self.stTransMax.value(), self.stTransKeep.isChecked()
+        s.transcribe_max_min = self.stTransMax.value()
+        keep = self.stTransKeep.currentData()
+        s.transcribe_keep_audio, s.transcribe_keep_transcript = keep == "all", keep != "notes"
         s.transcribe_pc_audio = self.stTransPc.isChecked()
+        s.recordings_dir = self._saveTo
         mic, ch = s.mic_device or "", self.stMicChan.currentData()
         mic_changed = ch is not None and int(s.mic_channel.get(mic, -1)) != ch
         if mic_changed:

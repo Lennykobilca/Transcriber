@@ -22,11 +22,27 @@ import numpy as np
 from .config import APP_DIR
 
 SAMPLE_RATE = 16000
-TRANSCRIPTS_DIR = APP_DIR / "transcripts"
+TRANSCRIPTS_DIR = APP_DIR / "transcripts"   # the default place (Settings > Recording > "Save recordings to" can choose another)
 MIN_CHUNK_SEC = 15            # cut somewhere between 15 and 30 s of audio, at the quietest 0.2 s in that range (shorter pieces: the speech model skips
                               # sentences now and then when it is given a minute of fast back-and-forth in one go)
 MAX_CHUNK_SEC = 30
 QUIET_RMS = 0.0015            # a piece quieter than this (the room, nobody speaking) isn't sent to the recogniser
+
+
+def recordings_dir(chosen: str = "") -> Path:
+    """Where new recordings go: the folder chosen in Settings (a OneDrive or Box folder, say), else the default one.  A chosen folder
+    that can't be used right now (a USB stick or network drive that isn't there, no permission to write) falls back to the default,
+    so a recording is never lost."""
+    if chosen:
+        p = Path(chosen).expanduser()
+        try:
+            p.mkdir(exist_ok=True)                  # (only the last part: a missing drive is not created somewhere else)
+            if os.access(p, os.W_OK):
+                return p
+        except OSError:
+            pass
+    TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+    return TRANSCRIPTS_DIR
 
 
 def stamp(sec: float) -> str:
@@ -88,6 +104,7 @@ class Transcriber:
         self.keep_audio = keep_audio
         self.temp_audio = False                         # write recording.wav anyway (deleted afterwards): the speaker labels are worked out from it
         self.max_minutes = max_minutes
+        self.save_to = ""                               # Settings "Save recordings to" ("" = the default folder)
         self._cur: _Session | None = None               # the session that is receiving audio right now
         self._last: _Session | None = None              # the most recent one (for the status line after it has stopped)
         self._lock = threading.Lock()
@@ -121,11 +138,13 @@ class Transcriber:
 
     # ---------------------------------------------------------------- session ----
     def _new_folder(self, label: str) -> Path:
-        TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+        root = recordings_dir(self.save_to)
+        if self.save_to and root != Path(self.save_to).expanduser():
+            self.emit("status", f"Couldn't save to {self.save_to} (not there, or no permission) - this recording goes in {root}")
         base = datetime.datetime.now().strftime("%Y-%m-%d %H.%M") + (f" {label}" if label else "")
-        p, k = TRANSCRIPTS_DIR / base, 2
+        p, k = root / base, 2
         while p.exists():
-            p = TRANSCRIPTS_DIR / f"{base} ({k})"
+            p = root / f"{base} ({k})"
             k += 1
         p.mkdir()
         return p

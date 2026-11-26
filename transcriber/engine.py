@@ -24,6 +24,18 @@ from .voicematch import VoiceMatcher
 Emit = Callable[[str, object], None]
 
 
+
+def keep_only_notes(folder) -> None:
+    """Settings "Keep after each recording: notes only": delete everything in a recording's folder except notes.md.  Only called once
+    notes.md has been written, so a recording is never lost because the notes failed."""
+    from pathlib import Path
+    for f in Path(folder).iterdir():
+        if f.is_file() and f.name != "notes.md":
+            try:
+                f.unlink()
+            except OSError as e:
+                print(f"[keep] couldn't delete {f.name}: {e!r}", flush=True)
+
 class Engine:
     def __init__(self, settings: Settings, emit: Emit):
         self.s = settings
@@ -165,6 +177,8 @@ class Engine:
             self.transcriber.on_finished = self._after_transcription
             self.transcriber.diarizer_factory = self._make_live_diarizer
         self.transcriber.keep_audio = self.s.transcribe_keep_audio
+        self.transcriber.temp_audio = self.s.transcribe_label_speakers     # (not keeping the audio: it is still written, for the speaker labels, then deleted)
+        self.transcriber.save_to = self.s.recordings_dir
         self.transcriber.mixer_factory = (lambda: PcMixer(self.s)) if self.s.transcribe_pc_audio else None
         self.transcriber.max_minutes = self.s.transcribe_max_min
         return self.transcriber
@@ -213,11 +227,22 @@ class Engine:
             self.label_speakers(folder, audio, diar=diar)
         elif diar is not None:
             diar.cancel()
+        from pathlib import Path
+        folder = Path(folder)
+        if not self.s.transcribe_keep_audio:
+            (folder / "recording.wav").unlink(missing_ok=True)                       # (only written for the speaker labels)
+        notes_ok = False
         if self.s.transcribe_auto_notes:
             if self.s.llm_enabled:
-                self.make_notes(folder)
+                notes_ok = self.make_notes(folder)
             else:
                 self.emit("status", "Transcript saved. (Notes need the LLM: switch it on in Settings, then click Make notes)")
+        if not self.s.transcribe_keep_transcript:
+            if notes_ok and (folder / "notes.md").exists():
+                keep_only_notes(folder)
+                self.emit("transcribe_progress", "Notes saved (notes.md) - the transcript was deleted (Settings: keep notes only)")
+            else:
+                self.emit("status", "The transcript was kept: there are no notes yet (Settings says keep notes only, but they weren't written)")
 
     def _me_vector(self):
         """The centre of your trained voice profile (so your speaker can be called 'You'), or None."""

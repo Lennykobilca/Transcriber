@@ -609,3 +609,53 @@ def test_linux_without_parec_just_records_the_microphone(monkeypatch):
     lb = aec.Loopback()
     lb.start(); time.sleep(0.1)
     assert not lb.running and "pulseaudio-utils" in lb.error
+
+
+def test_recordings_go_to_the_folder_chosen_in_settings_or_the_default_if_it_is_not_there(tmp_path, monkeypatch):
+    from transcriber import transcribe as tr
+    default, chosen = tmp_path / "default", tmp_path / "OneDrive" / "Transcripts"
+    monkeypatch.setattr(tr, "TRANSCRIPTS_DIR", default)
+    (tmp_path / "OneDrive").mkdir()
+    events = []
+    t = tr.Transcriber(object(), lambda k, v: events.append((k, v)))
+    t.save_to = str(chosen)
+    assert t._new_folder("a").parent == chosen and not events                     # (the last folder is made if needed)
+    t.save_to = str(tmp_path / "USB stick that isn't plugged in" / "Transcripts")
+    assert t._new_folder("b").parent == default                                    # never lost: the default folder instead ...
+    assert events and events[0][0] == "status" and "Couldn't save to" in events[0][1]  # ... and it says so
+    assert not (tmp_path / "USB stick that isn't plugged in").exists()               # (a missing drive isn't made up)
+    t.save_to = ""
+    assert t._new_folder("c").parent == default
+
+
+def _finished_recording(folder):
+    folder.mkdir()
+    for name in ("recording.wav", "transcript.txt", "transcript_speakers.txt", "words.json", "turns.json"):
+        (folder / name).write_text("x", "utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("keep_audio, keep_transcript, notes_ok, left", [
+    (True, True, True, {"recording.wav", "transcript.txt", "transcript_speakers.txt", "words.json", "turns.json", "notes.md"}),
+    (False, True, True, {"transcript.txt", "transcript_speakers.txt", "words.json", "turns.json", "notes.md"}),
+    (False, False, True, {"notes.md"}),
+    (False, False, False, {"transcript.txt", "transcript_speakers.txt", "words.json", "turns.json"}),   # no notes: the transcript stays
+])
+def test_keep_after_each_recording(tmp_path, keep_audio, keep_transcript, notes_ok, left):
+    from transcriber.config import Settings
+    from transcriber.engine import Engine
+    s = Settings(); s.transcribe_label_speakers = False; s.transcribe_auto_notes = s.llm_enabled = True
+    s.transcribe_keep_audio, s.transcribe_keep_transcript = keep_audio, keep_transcript
+    events = []
+    eng = Engine(s, lambda k, v: events.append((k, v)))
+    folder = _finished_recording(tmp_path / "rec")
+
+    def make_notes(f):
+        if notes_ok:
+            (f / "notes.md").write_text("# notes", "utf-8")
+        return notes_ok
+    eng.make_notes = make_notes
+    eng._after_transcription(folder)
+    assert {f.name for f in folder.iterdir()} == left
+    if not notes_ok:
+        assert any("transcript was kept" in str(v) for _k, v in events)

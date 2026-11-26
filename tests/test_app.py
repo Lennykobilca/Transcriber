@@ -244,3 +244,21 @@ def test_layout_choice_is_saved(settings_dir):
         assert Settings.load().layout == "normal" and "next starts" in w.statusLabel.text()
     finally:
         w.tray.hide(); w.deleteLater(); app.processEvents()
+
+
+def test_save_recordings_to_and_what_to_keep_are_saved(window, tmp_path, monkeypatch):
+    from transcriber import ui
+    from transcriber.config import Settings
+    from transcriber.transcribe import TRANSCRIPTS_DIR
+    assert "(default)" in window.stSaveTo.text() and str(TRANSCRIPTS_DIR) in window.stSaveTo.text()
+    monkeypatch.setattr(ui.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(tmp_path)))
+    window._choose_save_to(); window._apply_settings()
+    assert Settings.load().recordings_dir == str(tmp_path) and window.stSaveTo.text() == str(tmp_path)
+    window._show_save_to(""); window._apply_settings()
+    assert Settings.load().recordings_dir == ""
+    cb = window.stTransKeep
+    assert [cb.itemData(i) for i in range(cb.count())] == ["all", "text", "notes"] and cb.currentData() == "all"
+    for keep, audio, transcript in (("notes", False, False), ("text", False, True), ("all", True, True)):
+        cb.setCurrentIndex(cb.findData(keep)); window._apply_settings()
+        s = Settings.load()
+        assert (s.transcribe_keep_audio, s.transcribe_keep_transcript) == (audio, transcript)
