@@ -258,6 +258,9 @@ def test_save_recordings_to_and_what_to_keep_are_saved(window, tmp_path, monkeyp
     assert Settings.load().recordings_dir == ""
     cb = window.stTransKeep
     assert [cb.itemData(i) for i in range(cb.count())] == ["all", "text", "notes"] and cb.currentData() == "all"
+    from PySide6.QtWidgets import QApplication
+    window.resize(1280, 372); window.show(); window.tabs.setCurrentIndex(1); QApplication.processEvents()
+    assert cb.width() >= cb.fontMetrics().horizontalAdvance("Audio, transcript and notes")         # the choice isn't cut off
     for keep, audio, transcript in (("notes", False, False), ("text", False, True), ("all", True, True)):
         cb.setCurrentIndex(cb.findData(keep)); window._apply_settings()
         s = Settings.load()

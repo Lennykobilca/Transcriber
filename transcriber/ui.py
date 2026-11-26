@@ -1293,6 +1293,7 @@ class MainWindow(QMainWindow):
         self.stTransKeep.addItem("Audio, transcript and notes", "all")
         self.stTransKeep.addItem("Transcript and notes (no audio)", "text")
         self.stTransKeep.addItem("Notes only", "notes")
+        self.stTransKeep.setSizeAdjustPolicy(QComboBox.AdjustToContents)                # (wide enough for the longest choice)
         self.stTransKeep.setCurrentIndex(self.stTransKeep.findData(
             "all" if self.s.transcribe_keep_audio else "text" if self.s.transcribe_keep_transcript else "notes"))
         self.stTransKeep.setToolTip("Notes only: the transcript is deleted once the notes are written - never before, so if the notes can't be "
