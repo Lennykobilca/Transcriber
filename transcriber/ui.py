@@ -418,16 +418,40 @@ class Bridge(QObject):
 
 
 class Meter(QWidget):
+    """Microphone level bar.  It shows sound ABOVE the room's own steady noise (fans, air conditioning, a busy room): that background
+    is followed by a running average of the level - it drops at once to anything quieter and creeps up only slowly (FLOOR_RISE_SEC),
+    so speech hardly moves it, while a steady noise is learnt in a few seconds and then shows as silence."""
+    FLOOR_MIN_DB, FLOOR_MAX_DB = -60.0, -20.0   # the background noise it can learn (a very quiet room shows as before; never hides loud speech)
+    FLOOR_RISE_SEC = 8.0                         # how quickly a louder background is learnt (time constant; long against a sentence)
+    FLOOR_FALL_SEC = 0.25                        # ... and a quieter one
+    MARGIN_DB = 6.0                              # sound this close to the background still counts as background
+    RANGE_DB = 44.0                              # background + margin = empty bar, this much louder = full
+
     def __init__(self):
         super().__init__()
         self.setFixedHeight(10)
         self.value = 0.0
         self._shown = 0.0
+        self.floor_db: float | None = None       # the room's background level as learnt so far (dB below full scale)
+        self._t_last = 0.0
         t = QTimer(self); t.timeout.connect(self._tick); t.start(33)
 
-    def set_rms(self, rms: float) -> None:
+    def set_rms(self, rms: float, now: float | None = None) -> None:
+        if rms <= 0.0:                           # microphone off / nothing at all: empty, and the background learnt so far is kept
+            self.value = 0.0
+            return
+        import time as _time
+        now = _time.monotonic() if now is None else now
         db = 20 * math.log10(max(rms, 1e-5))
-        self.value = max(0.0, min(1.0, (db + 60) / 50))
+        if self.floor_db is None:
+            self.floor_db = db
+        else:
+            dt = min(1.0, max(0.0, now - self._t_last))
+            tau = self.FLOOR_FALL_SEC if db < self.floor_db else self.FLOOR_RISE_SEC
+            self.floor_db += (db - self.floor_db) * (1.0 - math.exp(-dt / tau))
+        self._t_last = now
+        self.floor_db = max(self.FLOOR_MIN_DB, min(self.FLOOR_MAX_DB, self.floor_db))
+        self.value = max(0.0, min(1.0, (db - self.floor_db - self.MARGIN_DB) / self.RANGE_DB))
 
     def _tick(self) -> None:
         self._shown = max(self.value, self._shown * 0.82)

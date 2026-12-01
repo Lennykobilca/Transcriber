@@ -265,3 +265,36 @@ def test_save_recordings_to_and_what_to_keep_are_saved(window, tmp_path, monkeyp
         cb.setCurrentIndex(cb.findData(keep)); window._apply_settings()
         s = Settings.load()
         assert (s.transcribe_keep_audio, s.transcribe_keep_transcript) == (audio, transcript)
+
+
+def test_level_bar_shows_a_noisy_room_as_silence_but_still_shows_speech(window):
+    """The green bar follows the room's background level: a steady noise is learnt and shows as an empty bar; speech still shows."""
+    import math
+    import numpy as np
+    from transcriber.ui import Meter
+    m = Meter()
+    rng = np.random.default_rng(0)
+    t = 0.0
+
+    def feed(db, seconds, jitter=3.0):
+        nonlocal t
+        top = 0.0
+        for _ in range(int(seconds * 15)):                                         # (the bar gets ~15 levels a second)
+            t += 1 / 15
+            m.set_rms(10 ** ((db + rng.uniform(-jitter, jitter)) / 20), now=t)
+            top = max(top, m.value)
+        return top
+    feed(-38, 3)                                                                     # a loud room: fans, air conditioning ...
+    assert feed(-38, 30) == 0.0                                                      # ... learnt: the bar stays still
+    assert abs(m.floor_db + 38) < 4
+    assert feed(-12, 1.5, jitter=6) > 0.35                                           # someone speaks: clearly shown
+    assert m.floor_db < -30                                                          # (and a sentence doesn't count as background)
+    m.set_rms(0.0, now=t + 0.1)                                                      # microphone switched off: empty ...
+    assert m.value == 0.0 and m.floor_db < -30                                       # ... but the room is remembered
+    q = Meter()
+    for i in range(60):
+        q.set_rms(10 ** (-75 / 20), now=i / 15)                                      # a very quiet room ...
+    q.set_rms(10 ** (-35 / 20), now=4.1)
+    assert q.floor_db < Meter.FLOOR_MIN_DB + 1 and q.value > 0.3                     # ... quiet speech still shows, as before
+    q.set_rms(10 ** (-80 / 20), now=4.2)
+    assert q.value == 0.0 and not math.isnan(q.floor_db)
