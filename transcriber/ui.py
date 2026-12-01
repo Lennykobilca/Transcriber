@@ -61,6 +61,9 @@ QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextBrowser, QT
     background: #1b1e26; border: 1px solid #2c313c; border-radius: 6px; padding: 5px; color: #e6e8ee;
     selection-background-color: #3a4f9a; }
 QComboBox QAbstractItemView { background: #1b1e26; selection-background-color: #3a4f9a; }
+QAbstractItemView { background: #1b1e26; color: #e6e8ee; alternate-background-color: #20232c;
+    selection-background-color: #3a4f9a; selection-color: white; }
+QAbstractItemView:disabled { color: #5b6070; }
 QPushButton { background: #232733; border: 1px solid #323847; border-radius: 6px; padding: 6px 14px; }
 QPushButton:hover { background: #2b3040; }
 QPushButton:checked { background: #4a63d6; border-color: #6c8cff; color: white; }
@@ -671,6 +674,10 @@ class MainWindow(QMainWindow):
         box = QWidget(); bl = QVBoxLayout(box); bl.setContentsMargins(0, 0, 0, 0); bl.setSpacing(6)        # Save stays pinned bottom-right
         settings_area = self._scrolled(self._settings_tab())
         self._wheelGuard = _ScrollPastChoices(settings_area)
+        for fl in settings_area.widget().findChildren(QFormLayout):                    # drop-downs use the width there is (they only shorten
+            fl.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)                    #  their text when the screen is narrow, e.g. upright)
+        for cb in settings_area.widget().findChildren(QComboBox):
+            cb.setSizePolicy(QSizePolicy.Expanding, cb.sizePolicy().verticalPolicy())
         if self.compact:                                               # touch: drag the page with a finger to scroll it
             from PySide6.QtWidgets import QScroller
             QScroller.grabGesture(settings_area.viewport(), QScroller.LeftMouseButtonGesture)
@@ -1317,7 +1324,6 @@ class MainWindow(QMainWindow):
         self.stTransKeep.addItem("Audio, transcript and notes", "all")
         self.stTransKeep.addItem("Transcript and notes (no audio)", "text")
         self.stTransKeep.addItem("Notes only", "notes")
-        self.stTransKeep.setSizeAdjustPolicy(QComboBox.AdjustToContents)                # (wide enough for the longest choice)
         self.stTransKeep.setCurrentIndex(self.stTransKeep.findData(
             "all" if self.s.transcribe_keep_audio else "text" if self.s.transcribe_keep_transcript else "notes"))
         self.stTransKeep.setToolTip("Notes only: the transcript is deleted once the notes are written - never before, so if the notes can't be "

@@ -260,7 +260,8 @@ def test_save_recordings_to_and_what_to_keep_are_saved(window, tmp_path, monkeyp
     assert [cb.itemData(i) for i in range(cb.count())] == ["all", "text", "notes"] and cb.currentData() == "all"
     from PySide6.QtWidgets import QApplication
     window.resize(1280, 372); window.show(); window.tabs.setCurrentIndex(1); QApplication.processEvents()
-    assert cb.width() >= cb.fontMetrics().horizontalAdvance("Audio, transcript and notes")         # the choice isn't cut off
+    for c in (cb, window.stMicChan):                                                                # the choices aren't cut off
+        assert c.width() >= max(c.fontMetrics().horizontalAdvance(c.itemText(i)) for i in range(c.count())), c.currentText()
     for keep, audio, transcript in (("notes", False, False), ("text", False, True), ("all", True, True)):
         cb.setCurrentIndex(cb.findData(keep)); window._apply_settings()
         s = Settings.load()
@@ -298,3 +299,23 @@ def test_level_bar_shows_a_noisy_room_as_silence_but_still_shows_speech(window):
     assert q.floor_db < Meter.FLOOR_MIN_DB + 1 and q.value > 0.3                     # ... quiet speech still shows, as before
     q.set_rms(10 ** (-80 / 20), now=4.2)
     assert q.value == 0.0 and not math.isnan(q.floor_db)
+
+
+def test_folder_chooser_lists_are_readable_in_the_dark_theme(window):
+    """Linux uses Qt's own file chooser, which takes the window's dark style: its folder list must be dark with light text (it was white
+    with pale text)."""
+    from PySide6.QtWidgets import QApplication, QFileDialog, QTreeView, QListView
+    app = QApplication.instance()
+    dlg = QFileDialog(window, "Save recordings to"); dlg.setOption(QFileDialog.DontUseNativeDialog); dlg.setFileMode(QFileDialog.Directory)
+    dlg.resize(800, 400); dlg.show()
+    for _ in range(5):
+        app.processEvents()
+    try:
+        views = [v for v in dlg.findChildren(QTreeView) + dlg.findChildren(QListView) if v.isVisible()]
+        assert views
+        for v in views:
+            img = v.viewport().grab().toImage()
+            bg = img.pixelColor(img.width() - 3, img.height() - 3)
+            assert bg.lightness() < 80, (type(v).__name__, bg.name())                     # dark background (the text is light)
+    finally:
+        dlg.close(); app.processEvents()
