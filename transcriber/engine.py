@@ -10,9 +10,10 @@ from typing import Callable
 
 import numpy as np
 
-from . import audio, diarize, notes as notes_mod, sherpa_diar
+from . import audio, cpuinfo, diarize, notes as notes_mod, sherpa_diar, thermal
 from .asr import ASR
 from .audio import BLOCK, SAMPLE_RATE, Mic, SileroVAD
+from . import config
 from .config import APP_NAME, Settings
 from .cpuinfo import auto_threads
 from .incremental import LiveDiarizer
@@ -54,7 +55,10 @@ class Engine:
         self._rescan_lock = threading.Lock()
         self.transcriber: Transcriber | None = None
         self._heavy = threading.Lock()
+        self._heavy_busy = 0                      # speaker-label / notes jobs running right now (for the temperature log)
         self.blocks_seen = 0
+        self.defer_while_recording = cpuinfo.is_jetson()   # labels / notes of a finished recording wait while the next one records
+        self.thermal = thermal.ThermalLog(config.APP_DIR / "thermal.csv", self._thermal_state)
 
     # ---------------------------------------------------------------- lifecycle ------------
     def load_models(self) -> None:
@@ -71,12 +75,14 @@ class Engine:
             return
         self._running = True
         threading.Thread(target=self._loop, daemon=True, name="audio-loop").start()
+        self.thermal.start()
         self.start_mic()
         if self.s.llm_enabled:
             self.llm.start_async()                                                         # (Transcriber's own Ollama, when it has one)
 
     def stop(self) -> None:
         self._running = False
+        self.thermal.stop()
         self.mic.stop()
         self.llm.shutdown()
 
@@ -252,6 +258,24 @@ class Engine:
         c = np.asarray(p["embeds"], dtype=np.float32).mean(axis=0)
         return c / (np.linalg.norm(c) + 1e-9)
 
+    def recording_now(self) -> bool:
+        return self.transcriber is not None and self.transcriber.running
+
+    def _thermal_state(self) -> tuple[str, str]:
+        rec, heavy = self.recording_now(), self._heavy_busy > 0
+        what = "recording + labels/notes" if rec and heavy else "recording" if rec else "labels/notes" if heavy else ""
+        folder = self.transcriber.folder if self.transcriber is not None else None
+        return what, folder.name if folder else ""
+
+    def _wait_for_recording_to_end(self, poll: float = 1.0) -> None:
+        """On a Jetson the speaker labels and notes of a finished recording wait while a new recording runs: both at once keep every core
+        busy and the board overheats and slows down.  They start as soon as that recording is stopped."""
+        if not self.defer_while_recording or not self.recording_now():
+            return
+        self.emit("status", "Speaker labels and notes of the previous recording will be made when this recording ends (keeps the board cool)")
+        while self.recording_now():
+            time.sleep(poll)
+
     def _heavy_job(self, fn, *args):
         """Speaker labelling and note writing are heavy: they run one at a time, in the order they were asked for (e.g. when a new
         recording is stopped while the previous one is still being processed)."""
@@ -259,7 +283,12 @@ class Engine:
             self.emit("transcribe_progress", "Waiting for the previous speaker-label / notes job to finish...")
             self._heavy.acquire()
         try:
-            return fn(*args)
+            self._wait_for_recording_to_end()
+            self._heavy_busy += 1
+            try:
+                return fn(*args)
+            finally:
+                self._heavy_busy -= 1
         finally:
             self._heavy.release()
 

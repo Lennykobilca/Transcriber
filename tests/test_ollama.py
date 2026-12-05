@@ -57,8 +57,8 @@ def test_ai_setup_uses_an_ollama_that_is_already_running(monkeypatch, windows):
     assert llm.ensure_server() and llm.url == "http://localhost:11434"
 
 
-def test_own_copy_has_its_own_folder_and_port_apart_from_voicedecks():
-    assert o.PORT not in (11434, 11439) and o.URL.endswith(f":{o.PORT}")
+def test_own_copy_has_its_own_folder_and_port():
+    assert o.PORT != 11434 and o.URL.endswith(f":{o.PORT}")
     assert o.DIR.parts[-2:] == ("Transcriber", "ollama") or "TRANSCRIBER_OLLAMA_DIR" in __import__("os").environ
 
 

@@ -21,7 +21,7 @@ class Settings:
     asr_model: str = "nemo-parakeet-tdt-0.6b-v2"
     asr_precision: str = "int8"       # "int8" | "fp32"
     mic_hotkey: str = "ctrl+alt+m"    # hard microphone on/off
-    transcribe_hotkey: str = "ctrl+alt+r"    # start / stop recording (VoiceDeck uses ctrl+alt+t, so both can run side by side)
+    transcribe_hotkey: str = "ctrl+alt+r"    # start / stop recording
     transcribe_max_min: int = 180            # a recording stops by itself after this many minutes (0 = never)
     transcribe_label_speakers: bool = True   # after a recording: work out who said what ("Speaker 1", "Speaker 2", "You")
     transcribe_speaker_method: str = "better"  # "better" = sherpa-onnx neural speaker detection (small one-time model download), "basic" = built in

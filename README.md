@@ -4,8 +4,7 @@ Records conversations - meetings, interviews, lectures - on Windows and turns th
 plus bullet-point notes and a summary. Speech recognition (NVIDIA Parakeet TDT 0.6B) runs **on your own PC**: no audio leaves the machine.
 
 Nothing is ever typed into other programs and there are no voice commands: Transcriber only records and transcribes.
-It started as the Transcribe tab of VoiceDeck and is now a program of its own (its own settings, transcripts and voice profile in
-`%APPDATA%\Transcriber`), so it can run next to VoiceDeck.
+Its settings, transcripts and voice profile are kept in `%APPDATA%\Transcriber` on Windows and `~/.local/share/Transcriber` on Linux.
 
 ## Install
 
@@ -43,6 +42,8 @@ Recordings, settings and your voice profile are kept when you uninstall: `%APPDA
 - **Small touch screens** (a 7.9-inch 1280 x 400 strip, an 800 x 480 display, ...): Transcriber switches to a compact layout by itself on a screen shorter than 600 or narrower than 700 pixels - big buttons in a panel with the transcript beside them (below them when the screen stands upright) and the recording timer / "Writing notes..." line right above the transcript, the window filling the screen, settings scrolled with a finger (scrolling never changes a drop-down list or number it passes over - tap it first). Settings > *Layout* forces compact or normal.
 - **Level bar** (the green bar): shows sound above the room's own steady background (fans, air conditioning, a busy room). It learns that background from a running average of the level, which drops at once to anything quieter and rises only slowly (about 8 seconds), so in a noisy room the bar stays still until someone speaks, and a sentence doesn't count as background. This only affects the bar: what is recorded and transcribed is unchanged.
 - **Microphone arrays** (several channels, e.g. a reSpeaker): Transcriber records the clearest channel that isn't cut off on loud speech and stays on it, so voices keep sounding the same and speakers are told apart reliably. For the reSpeaker XVF3800 that is channel 2: its channel 1 is boosted so much that loud speech clips (on a two-person test, channel 2 transcribed more words correctly and told the speakers apart also with *Auto-detect*). Settings > *Microphone channel* picks a channel by hand, remembered for each microphone.
+- **Jetson boards** (Orin Nano, ...): long or back-to-back meetings keep the board's processor busy for hours, and when it gets too hot it slows itself down. So on a Jetson the speech and speaker models use at most 4 of its cores (2 for the speaker analysis while recording), and the speaker labels and notes of a recording that has ended wait while the next recording runs, then start as soon as it stops. A cooler fan setting helps too: in `/etc/nvfancontrol.conf` set `FAN_DEFAULT_PROFILE cool`, then `sudo rm /var/lib/nvfancontrol/status` and `sudo systemctl restart nvfancontrol`.
+- **Temperature log** (Linux): while a recording, or its speaker labels and notes, are running, one line a minute goes into `~/.local/share/Transcriber/thermal.csv` - the temperatures, the processor and graphics clock speeds and the load - so you can see whether the board got hot and slowed down.
 - **Settings tab**: speech model, the hotkeys, the recording time limit, where recordings are saved and what is kept of them, speaker detection, the notes LLM (Ollama) and its prompts, training your voice (so the labels can call you "You"), starting with Windows.
 
 Every recording gets its own folder in `%APPDATA%\Transcriber\transcripts`: `recording.wav`, `sources.npz` (calls: how loud each side was), `transcript.txt`, `transcript_speakers.txt`, `notes.md` and `notes.pdf`.
@@ -76,7 +77,7 @@ python -m venv .venv
 .venv\Scripts\python -m pytest tests          # tests that need no microphone, models or speakers
 ```
 
-`run.bat` / `run_console.bat` use `.venv` here if it exists, otherwise VoiceDeck's environment next door (`..\voice\.venv`).
+`run.bat` / `run_console.bat` start it from the `.venv` made above (`run_console.bat` keeps a console window open so you can see errors).
 
 **Building the downloads** (on Windows): `packaging\build.bat` makes both `release\Transcriber-<version>-win64.zip` (PyInstaller build +
 `packaging\install_files`) and `release\Transcriber-<version>-linux.tar.gz` (the source + bundled models + `packaging/linux/install.sh`).
@@ -96,9 +97,7 @@ Layout (`transcriber/`):
 | `pcmix.py`, `aec.py` | the computer's sound on calls: capture (WASAPI loopback / PulseAudio monitor), echo removal, mixing with the microphone |
 | `llm.py`, `notes.py` | meeting notes via Ollama |
 | `ollama_local.py` | Transcriber's own copy of Ollama (Windows): download, private server, graphics-card checks |
+| `cpuinfo.py`, `thermal.py` | how many threads the models use; the temperature log |
 | `config.py` | settings (`%APPDATA%\Transcriber\settings.json`) |
-
-These modules were copied from VoiceDeck 8.6 (transcribe, speaker detection, speech model, microphone, voiceprints, notes; the Ollama
-parts from VoiceDeck 9.6) and are kept in step with it by hand; nothing is imported from VoiceDeck.
 
 Third-party components: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

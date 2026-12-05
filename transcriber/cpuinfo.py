@@ -66,11 +66,31 @@ def physical_cores() -> int:
     return n
 
 
+JETSON_THREADS = 4     # a Jetson's 6 small cores all busy for an hour overheat it (it then slows itself down): leave it headroom
+_jetson: bool | None = None
+
+
+def is_jetson() -> bool:
+    """True on an NVIDIA Jetson board (Orin Nano, ...)."""
+    global _jetson
+    if _jetson is None:
+        try:
+            with open("/proc/device-tree/model", encoding="utf-8", errors="replace") as f:
+                model = f.read().lower()
+            _jetson = "jetson" in model or "orin" in model
+        except OSError:
+            _jetson = False
+    return _jetson
+
+
 def auto_threads(setting: int = 0, background: bool = False) -> int:
-    """Threads for a neural network.  `setting` > 0 is the user's own choice (Settings).  Otherwise the real core count, between 2 and 8;
-    `background` (work done while you are still recording) uses half of that so the live transcription keeps its speed."""
+    """Threads for a neural network.  `setting` > 0 is the user's own choice (Settings).  Otherwise the real core count, between 2 and 8
+    (at most 4 on a Jetson, where heat, not speed, is the limit); `background` (work done while you are still
+    recording) uses half of that so the live transcription keeps its speed."""
     if setting and setting > 0:
         n = int(setting)
     else:
         n = min(8, max(2, physical_cores()))
+        if is_jetson():
+            n = min(n, JETSON_THREADS)
     return max(2, n // 2) if background else n

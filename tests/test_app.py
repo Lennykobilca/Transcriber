@@ -96,8 +96,6 @@ def test_no_dictation_or_voice_control_code_is_included():
     names = {p.stem for p in pkg.glob("*.py")}
     for vc in ("inject", "commands", "control", "textops", "textedit", "winctl", "winuia", "cad", "sheets", "mathbox", "spacing", "textproc"):
         assert vc not in names
-    src = "".join(p.read_text("utf-8") for p in pkg.glob("*.py"))
-    assert "import voicedeck" not in src and "from voicedeck" not in src          # a program of its own: nothing comes from VoiceDeck
 
 
 def test_settings_has_the_one_click_ai_setup(window):
@@ -319,3 +317,32 @@ def test_folder_chooser_lists_are_readable_in_the_dark_theme(window):
             assert bg.lightness() < 80, (type(v).__name__, bg.name())                     # dark background (the text is light)
     finally:
         dlg.close(); app.processEvents()
+
+
+def test_on_a_jetson_labels_and_notes_wait_until_the_next_recording_ends(settings_dir):
+    from transcriber.config import Settings
+    from transcriber.engine import Engine
+    said = []
+    eng = Engine(Settings(), lambda k, v: said.append((k, v)))
+    recording = [True]
+    eng.recording_now = lambda: recording[0]
+    eng.defer_while_recording = True
+    ran = threading.Event()
+    states = []
+
+    def job():
+        states.append(eng._thermal_state()[0])
+        ran.set()
+        return True
+    t = threading.Thread(target=lambda: eng._heavy_job(job), daemon=True)
+    t.start()
+    time.sleep(0.3)
+    assert not ran.is_set() and any("when this recording ends" in str(v) for _, v in said)
+    recording[0] = False
+    t.join(5)
+    assert ran.is_set() and states == ["labels/notes"]
+    eng.defer_while_recording = False                               # elsewhere (a desktop PC) they run straight away
+    recording[0] = True
+    ran.clear()
+    eng._heavy_job(job)
+    assert ran.is_set() and states[-1] == "recording + labels/notes"

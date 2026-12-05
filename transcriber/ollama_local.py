@@ -4,8 +4,8 @@ or when the Ollama installed on it runs on the processor although the PC has an 
 Only what this PC needs is downloaded, straight from Ollama's official release on GitHub: the remote zip is read with HTTP range requests,
 so the core files (about 35 MB) are taken plus the ONE graphics-card set this PC can use - NVIDIA CUDA 13 (about 630 MB) or CUDA 12 for
 older drivers / cards (about 930 MB), and the small Vulkan set (12 MB) for AMD / Intel graphics - instead of the whole 1.6 GB.  It goes into
-%APPDATA%\\Transcriber\\ollama, runs privately on its own port (so it never clashes with an Ollama the user installs later, or with
-VoiceDeck's own copy), keeps its models in its own folder (or shares the installed Ollama's), and is stopped when Transcriber closes (a
+%APPDATA%\\Transcriber\\ollama, runs privately on its own port (so it never clashes with an Ollama the user installs later),
+keeps its models in its own folder (or shares the installed Ollama's), and is stopped when Transcriber closes (a
 Windows job object makes sure of that even if Transcriber crashes).
 
 On Linux the installer sets up Ollama itself (its official install script), so none of this is used there (SUPPORTED is False)."""
@@ -34,7 +34,7 @@ EXE = DIR / "ollama.exe"
 MODELS = DIR / "models"
 MARKER = DIR / "installed.json"
 LOG = DIR / "server.log"
-PORT = 11440                                                                       # (Ollama's own default is 11434, VoiceDeck's own copy uses 11439)
+PORT = 11440                                                                       # (Ollama's own default is 11434)
 URL = f"http://127.0.0.1:{PORT}"
 RELEASE_API = "https://api.github.com/repos/ollama/ollama/releases/latest"
 RUNNERS = ("cuda_v12", "cuda_v13", "vulkan", "rocm", "mlx")                         # the graphics-card sets inside lib/ollama/

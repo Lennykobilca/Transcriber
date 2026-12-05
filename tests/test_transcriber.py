@@ -1,4 +1,4 @@
-"""Tests copied from VoiceDeck for the parts Transcriber shares with it (no microphone, speakers, models or desktop windows needed)."""
+"""Tests for Transcriber's core (no microphone, speakers, models or desktop windows needed)."""
 import numpy as np
 import pytest
 
@@ -417,7 +417,7 @@ def test_notes_are_also_saved_as_a_pdf(monkeypatch, tmp_path):
     assert notes.save_pdf(md, out) and out.read_bytes()[:4] == b"%PDF" and out.stat().st_size > 1000
 
 
-# ---- v1.2: a recording loses no audio while the program is busy (from VoiceDeck 10.1)
+# ---- v1.2: a recording loses no audio while the program is busy
 def test_recording_loses_no_audio_while_the_program_is_busy(tmp_path, monkeypatch):
     """Microphone audio used to wait behind the audio loop and was thrown away when that queue filled.  Now the microphone hands it
     straight to the recording's own recorder thread."""
@@ -659,3 +659,41 @@ def test_keep_after_each_recording(tmp_path, keep_audio, keep_transcript, notes_
     assert {f.name for f in folder.iterdir()} == left
     if not notes_ok:
         assert any("transcript was kept" in str(v) for _k, v in events)
+
+
+def test_a_jetson_uses_at_most_4_threads_and_2_in_the_background(monkeypatch):
+    from transcriber import cpuinfo
+    monkeypatch.setattr(cpuinfo, "_jetson", True)
+    monkeypatch.setattr(cpuinfo, "_cache", 6)                      # an Orin Nano: 6 cores
+    assert cpuinfo.auto_threads(0) == 4 and cpuinfo.auto_threads(0, background=True) == 2
+    assert cpuinfo.auto_threads(6) == 6                            # a number set by hand still wins
+    monkeypatch.setattr(cpuinfo, "_jetson", False)
+    assert cpuinfo.auto_threads(0) == 6
+
+
+def test_temperature_log_reads_the_zones_and_writes_one_line_a_minute(tmp_path, monkeypatch):
+    from transcriber import thermal
+    root = tmp_path / "sys"
+    for i, (name, milli) in enumerate([("cpu-thermal", 71500), ("gpu-thermal", 69000), ("tj-thermal", 73250), ("bogus", 999999)]):
+        z = root / "class" / "thermal" / f"thermal_zone{i}"
+        z.mkdir(parents=True); (z / "type").write_text(name + "\n"); (z / "temp").write_text(f"{milli}\n")
+    for c, cur in ((0, 1510400), (1, 729600)):
+        f = root / "devices" / "system" / "cpu" / f"cpu{c}" / "cpufreq"
+        f.mkdir(parents=True); (f / "scaling_cur_freq").write_text(f"{cur}\n"); (f / "scaling_max_freq").write_text("1728000\n")
+    g = root / "class" / "devfreq" / "17000000.gpu"
+    g.mkdir(parents=True); (g / "cur_freq").write_text("306000000\n")
+    s = thermal.sample(str(root))
+    assert (s["hottest_c"], s["cpu_c"], s["gpu_c"]) == (73.25, 71.5, 69.0)        # the impossible 999.999 C sensor is ignored
+    assert (s["cpu_mhz"], s["cpu_max_mhz"], s["gpu_mhz"]) == (1120, 1728, 306)
+
+    out = tmp_path / "thermal.csv"
+    state = ["", ""]
+    log = thermal.ThermalLog(out, lambda: tuple(state))
+    s["load_1min"] = None                                            # (the real machine's load: not part of the check)
+    monkeypatch.setattr(thermal, "sample", lambda: s)
+    assert not log.tick() and not out.exists()                       # nothing running: nothing written
+    state[:] = ["recording", "2026-12-04 10-00"]
+    assert log.tick() and log.tick()
+    lines = out.read_text().splitlines()
+    assert lines[0] == thermal.HEADER.strip() and len(lines) == 3
+    assert lines[1].split(",")[1:] == ["recording", "2026-12-04 10-00", "73.2", "71.5", "69.0", "1120", "1728", "306", ""]
