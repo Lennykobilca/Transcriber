@@ -1,7 +1,17 @@
 # Transcriber
 
-Records conversations - meetings, interviews, lectures - on Windows and turns them into a time-stamped transcript with **who said what**,
-plus bullet-point notes and a summary. Speech recognition (NVIDIA Parakeet TDT 0.6B) runs **on your own PC**: no audio leaves the machine.
+Records conversations - meetings, interviews, lectures - on Windows and Linux and turns them into a time-stamped transcript with
+**who said what**, plus bullet-point notes and a summary. Speech recognition (NVIDIA Parakeet TDT 0.6B) runs **on your own PC**: no audio
+leaves the machine.
+
+![Transcriber running on a Jetson Orin Nano with a 7.9-inch screen and a reSpeaker microphone array](hardware/photo.jpg)
+
+- **Download:** get the latest `Transcriber-<version>-win64.zip` or `Transcriber-<version>-linux.tar.gz` from the
+  [Releases page](https://github.com/Lennykobilca/Transcriber/releases), then follow [Install](#install) below.
+- **Build the meeting recorder:** the 3D-print files, parts list and assembly steps for the Jetson Orin Nano version are in
+  [hardware/](hardware/README.md).
+- **License:** the code is [MIT](LICENSE) and the 3D-print files are [CC BY 4.0](hardware/LICENSE); the models and libraries it uses
+  keep their own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 Nothing is ever typed into other programs and there are no voice commands: Transcriber only records and transcribes.
 Its settings, transcripts and voice profile are kept in `%APPDATA%\Transcriber` on Windows and `~/.local/share/Transcriber` on Linux.

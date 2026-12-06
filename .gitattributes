@@ -2,3 +2,8 @@
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 *.sh text eol=lf
+*.step binary
+*.stl binary
+*.3mf binary
+*.jpg binary
+*.png binary
