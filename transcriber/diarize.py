@@ -172,8 +172,31 @@ def smooth(labels: np.ndarray) -> np.ndarray:
     return out
 
 
+def fix_overlaps(words: list[tuple[float, str]], spk: list[int], src: list[int] | None, near: float = 0.8) -> list[int]:
+    """Video calls recognised as two sides (src: 0 = microphone, 1 = computer, per word): while both sides talk at once, the speaker
+    segments (worked out from the one mixed recording) belong to the louder voice, so the quieter side's words would be given the wrong
+    speaker.  Such a word takes the speaker of the nearest word of ITS OWN side that wasn't talked over."""
+    if not src or len(src) != len(words):
+        return spk
+    times = [t for t, _w in words]
+    over = [k in (0, 1) and any(src[j] == 1 - k and abs(times[j] - t) <= near for j in range(max(0, i - 40), min(len(words), i + 40)))
+            for i, (t, k) in enumerate(zip(times, src))]
+    out = list(spk)
+    for i in range(len(words)):
+        if not over[i]:
+            continue
+        best, gap = None, 30.0
+        for j in range(len(words)):
+            if src[j] == src[i] and not over[j] and abs(times[j] - times[i]) < gap:
+                best, gap = j, abs(times[j] - times[i])
+        if best is not None:
+            out[i] = spk[best]
+    return out
+
+
 def diarize(words: list[tuple[float, str]], audio: np.ndarray, embed: Callable[[np.ndarray], np.ndarray | None], n_speakers: int = 0,
-            progress: Callable[[str], None] | None = None, me: np.ndarray | None = None, me_threshold: float = 0.45) -> dict:
+            progress: Callable[[str], None] | None = None, me: np.ndarray | None = None, me_threshold: float = 0.45,
+            src: list[int] | None = None) -> dict:
     """words = [(start seconds, word)], audio = the whole recording (16 kHz mono float32).  Returns
     {"speakers": {"1": "Speaker 1", ...}, "turns": [{"t": seconds, "spk": 1, "text": "..."}]}."""
     if not words:
@@ -221,7 +244,7 @@ def diarize(words: list[tuple[float, str]], audio: np.ndarray, embed: Callable[[
                     best, best_sim = num, sim
         if best is not None:
             names[str(best)] = "You"
-    return {"speakers": names, "turns": _turns(words, [order[int(lab_all[p])] for p in word_part], absorb=True)}
+    return {"speakers": names, "turns": _turns(words, fix_overlaps(words, [order[int(lab_all[p])] for p in word_part], src), absorb=True)}
 
 
 def embed_windows(segs: list[tuple[float, float, int]], audio: np.ndarray, embed: Callable[[np.ndarray], np.ndarray | None],
@@ -310,7 +333,7 @@ def assign_words(words: list[tuple[float, str]], segs: list[tuple[float, float, 
 
 def diarize_segments(words: list[tuple[float, str]], segs: list[tuple[float, float, int]], audio: np.ndarray | None = None,
                      embed: Callable[[np.ndarray], np.ndarray | None] | None = None, me: np.ndarray | None = None,
-                     me_threshold: float = 0.45, wins: list | None = None) -> dict:
+                     me_threshold: float = 0.45, wins: list | None = None, src: list[int] | None = None) -> dict:
     """Same result as diarize(), from segments produced by the neural method (sherpa_diar.segments)."""
     if not words:
         return {"speakers": {}, "turns": []}
@@ -343,7 +366,7 @@ def diarize_segments(words: list[tuple[float, str]], segs: list[tuple[float, flo
                     best, best_sim = num, sim
         if best is not None:
             names[str(best)] = "You"
-    return {"speakers": names, "turns": _turns(words, [order[r] for r in raw], absorb=False)}
+    return {"speakers": names, "turns": _turns(words, fix_overlaps(words, [order[r] for r in raw], src), absorb=False)}
 
 
 def you_by_source(result: dict, mic: np.ndarray, pc: np.ndarray, frame: float) -> dict:

@@ -186,6 +186,7 @@ class Engine:
         self.transcriber.temp_audio = self.s.transcribe_label_speakers     # (not keeping the audio: it is still written, for the speaker labels, then deleted)
         self.transcriber.save_to = self.s.recordings_dir
         self.transcriber.mixer_factory = (lambda: PcMixer(self.s)) if self.s.transcribe_pc_audio else None
+        self.transcriber.separate = bool(getattr(self.s, "transcribe_separate", True))
         self.transcriber.max_minutes = self.s.transcribe_max_min
         return self.transcriber
 
@@ -302,8 +303,11 @@ class Engine:
         from pathlib import Path
         from .transcribe import read_wav_16k
         folder = Path(folder)
+        src = None
         try:
-            words = [(float(t), w) for t, w in json.loads((folder / "words.json").read_text("utf-8"))["words"]]
+            data = json.loads((folder / "words.json").read_text("utf-8"))
+            words = [(float(t), w) for t, w in data["words"]]
+            src = data.get("src") if len(data.get("src") or []) == len(words) else None   # where each word was heard (video calls)
         except (OSError, ValueError, KeyError):
             words = []
         if not words:
@@ -327,7 +331,7 @@ class Engine:
             wins = diarize.load_windows(folder)
         if wins is not None:
             segs = diarize.group_windows(wins, n, diarize.NEURAL_DISTANCE)
-            result = diarize.diarize_segments(words, segs, wins=wins, me=self._me_vector() if voice_ok else None)
+            result = diarize.diarize_segments(words, segs, wins=wins, me=self._me_vector() if voice_ok else None, src=src)
         # 2. otherwise analyse the whole recording now
         if result is None and audio is None:
             try:
@@ -347,7 +351,7 @@ class Engine:
                     except OSError:
                         pass
                     segs = diarize.group_windows(wins, n, diarize.NEURAL_DISTANCE)
-                    result = diarize.diarize_segments(words, segs, wins=wins, me=self._me_vector())
+                    result = diarize.diarize_segments(words, segs, wins=wins, me=self._me_vector(), src=src)
                 else:
                     raise RuntimeError(self.voice.error or "the voice model couldn't be loaded")
             except Exception as e:                                                   # noqa: BLE001 - not installed / no internet for the first download / ...
@@ -358,7 +362,7 @@ class Engine:
                 self.emit("error", self.voice.error or "The voice model couldn't be loaded")
                 return False
             try:
-                result = diarize.diarize(words, audio, self.voice.embed, n, progress=say, me=self._me_vector())
+                result = diarize.diarize(words, audio, self.voice.embed, n, progress=say, me=self._me_vector(), src=src)
             except Exception as e:                                                   # noqa: BLE001
                 self.emit("error", f"Speaker labels failed: {e}")
                 return False

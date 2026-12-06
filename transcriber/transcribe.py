@@ -3,7 +3,12 @@
 Audio arrives 512 samples at a time (16 kHz mono float32).  It is written to disk straight away (recording.wav), and cut into pieces of
 roughly 30-40 seconds at the quietest moment, so no sentence is split mid-word; each piece is recognised in the background while the
 recording carries on.  A line `[hh:mm:ss] text` is appended to transcript.txt per piece, so a crash never loses more than the last piece.
-The same chunker can also work through an existing audio file."""
+The same chunker can also work through an existing audio file.
+
+Video calls (the computer's sound recorded too): the speech model writes down only the LOUDER of two voices that talk at the same time, so
+you talking over a video or a caller would be lost in the mix.  Each piece of the microphone and of the computer's sound is therefore
+recognised on its own (only the sides that have sound - a silent side costs nothing) and the two are merged sentence by sentence in time
+order.  If the recogniser falls behind (a small board), pieces go back to being recognised as the one mix until it has caught up."""
 from __future__ import annotations
 
 import collections
@@ -27,6 +32,44 @@ MIN_CHUNK_SEC = 15            # cut somewhere between 15 and 30 s of audio, at t
                               # sentences now and then when it is given a minute of fast back-and-forth in one go)
 MAX_CHUNK_SEC = 30
 QUIET_RMS = 0.0015            # a piece quieter than this (the room, nobody speaking) isn't sent to the recogniser
+BEHIND = 1                    # more pieces than this waiting: recognise the mix only (one pass instead of two) until caught up
+MIC, PC, MIXED = 0, 1, 2      # where a word was heard (words.json "src")
+_GAP = 0.6                    # a pause this long (seconds) ends a phrase when the two sides are merged
+_ECHO = 1.5                   # a microphone word that repeats a computer word within this many seconds is the speakers' echo
+
+
+def _phrases(words: list[tuple[float, str]]) -> list[list[tuple[float, str]]]:
+    """Words cut into phrases at sentence ends and at pauses."""
+    out: list[list[tuple[float, str]]] = []
+    for t, w in words:
+        if out and not out[-1][-1][1].endswith((".", "?", "!")) and t - out[-1][-1][0] < _GAP + 0.4:
+            out[-1].append((t, w))
+        else:
+            out.append([(t, w)])
+    return out
+
+
+def _norm(w: str) -> str:
+    return "".join(c for c in w.lower() if c.isalnum())
+
+
+def merge_tracks(mic: list[tuple[float, str]], pc: list[tuple[float, str]]) -> tuple[str, list[tuple[float, str]], list[int]]:
+    """The words of the microphone and of the computer's sound (each [(start second, word)]) as one text, phrase by phrase in the order
+    they were said.  A microphone phrase that mostly repeats what the computer said a moment earlier is the speakers' echo, and dropped.
+    Returns (text, words in that order, where each word was heard: MIC / PC)."""
+    pc_words = [(t, _norm(w)) for t, w in pc if len(_norm(w)) > 1]
+    phrases = []
+    for ph in _phrases(mic):
+        keys = [(t, _norm(w)) for t, w in ph if len(_norm(w)) > 1]
+        echo = sum(1 for t, k in keys if any(k == pk and 0 <= t - pt <= _ECHO for pt, pk in pc_words))
+        if keys and echo >= 0.6 * len(keys):
+            continue
+        phrases.append((ph[0][0], MIC, ph))
+    phrases += [(ph[0][0], PC, ph) for ph in _phrases(pc)]
+    phrases.sort(key=lambda x: (x[0], x[1]))
+    words = [tw for _t, _src, ph in phrases for tw in ph]
+    src = [k for _t, k, ph in phrases for _ in ph]
+    return " ".join(w for _t, w in words), words, src
 
 
 def recordings_dir(chosen: str = "") -> Path:
@@ -76,6 +119,11 @@ class _Session:
         self.words = 0
         self.buf = np.zeros(0, dtype=np.float32)
         self.buf_start = 0                              # sample offset of buf[0] within the whole recording
+        self.mbuf: np.ndarray | None = None             # the same stretch of the microphone and of the computer's sound on their own
+        self.pbuf: np.ndarray | None = None             # (video calls, recognised separately); None = only the mix is kept
+        self.word_src: list[int] = []                   # where each word of word_list was heard (MIC / PC / MIXED)
+        self.split_pieces = 0                           # pieces recognised as two sides / as the mix because the recogniser was behind
+        self.mixed_pieces = 0
         self.q: queue.Queue = queue.Queue()
         self.word_list: list[tuple[float, str]] = []    # every word with its start time (seconds from the start of the recording)
         self.file_audio: np.ndarray | None = None       # when working through a file: its audio, for speaker labels
@@ -111,6 +159,7 @@ class Transcriber:
         self.on_finished: Callable[[Path, np.ndarray | None, object], None] | None = None   # (folder, file audio, live speaker analyser) - background, once everything is transcribed
         self.diarizer_factory: Callable[[], object] | None = None    # makes the live speaker analyser of a new recording (None = no speaker analysis)
         self.mixer_factory: Callable[[], object] | None = None       # records the computer's sound too (pcmix.PcMixer; None = microphone only)
+        self.separate = True                                         # ...and recognises it and the microphone separately (see the top)
 
     # ---------------------------------------------------------------- state ----
     @property
@@ -226,21 +275,22 @@ class Transcriber:
         while True:
             s.inbox_ready.wait(0.5)
             s.inbox_ready.clear()
+            split = s.mixer is not None and self.separate
             while s.inbox:
                 block, arrived = s.inbox.popleft()
-                for b in (s.mixer.push(block, arrived) if s.mixer is not None else [block]):
+                for b in (s.mixer.push(block, arrived, parts=split) if s.mixer is not None else [block]):
                     self._take(s, b)
                 if self.max_minutes and not limit_hit and s.elapsed >= self.max_minutes * 60:
                     limit_hit = True
                     self.emit("status", f"Transcribe mode stopped after {self.max_minutes} minutes (the limit in Settings)")
                     threading.Thread(target=self.stop, daemon=True).start()
             if s.mixer is not None:
-                for b in s.mixer.ready():                                           # (blocks that were waiting for the computer's sound)
+                for b in s.mixer.ready(parts=split):                                # (blocks that were waiting for the computer's sound)
                     self._take(s, b)
             if not s.active and not s.inbox:
                 break
         if s.mixer is not None:
-            for b in s.mixer.flush():
+            for b in s.mixer.flush(parts=s.mixer is not None and self.separate):
                 self._take(s, b)
             try:
                 s.mixer.save(s.folder)
@@ -248,35 +298,87 @@ class Transcriber:
                 pass
         self._finish_recording(s)
 
-    def _take(self, s: _Session, block: np.ndarray) -> None:
+    def _take(self, s: _Session, block) -> None:
+        parts = None
+        if isinstance(block, tuple):                                                # (mixed, microphone, computer)
+            block, parts = block[0], block[1:]
         if s.wav is not None:
             try:
                 s.wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
             except Exception as e:                                                  # noqa: BLE001 - e.g. disk full: keep transcribing
                 s.wav = None
                 self.emit("error", f"Couldn't write the recording to disk ({e}); the transcript carries on.")
-        self._ingest(s, block)
+        self._ingest(s, block, parts)
 
-    def _ingest(self, s: _Session, samples: np.ndarray) -> None:
+    def _ingest(self, s: _Session, samples: np.ndarray, parts: tuple | None = None) -> None:
         s.samples += len(samples)
         if s.diar is not None:
             s.diar.feed(samples)
         s.buf = np.concatenate([s.buf, samples]) if len(s.buf) else np.asarray(samples, dtype=np.float32).copy()
+        if parts is not None or s.mbuf is not None:
+            m, p = parts if parts is not None else (samples, np.zeros(len(samples), np.float32))
+            s.mbuf = m.copy() if s.mbuf is None else np.concatenate([s.mbuf, m])
+            s.pbuf = p.copy() if s.pbuf is None else np.concatenate([s.pbuf, p])
         if len(s.buf) >= MAX_CHUNK_SEC * SAMPLE_RATE:
             cut = quietest_cut(s.buf, MIN_CHUNK_SEC * SAMPLE_RATE, MAX_CHUNK_SEC * SAMPLE_RATE)
-            self._queue_chunk(s, s.buf[:cut], s.buf_start)
+            self._queue_chunk(s, s.buf[:cut], s.buf_start, self._cut_parts(s, cut))
             s.buf = s.buf[cut:]
             s.buf_start += cut
 
+    @staticmethod
+    def _cut_parts(s: _Session, cut: int | None) -> tuple | None:
+        """The microphone and computer pieces of the stretch being queued (and keep the rest)."""
+        if s.mbuf is None:
+            return None
+        if cut is None:
+            parts, s.mbuf, s.pbuf = (s.mbuf, s.pbuf), np.zeros(0, np.float32), np.zeros(0, np.float32)
+        else:
+            parts, s.mbuf, s.pbuf = (s.mbuf[:cut], s.pbuf[:cut]), s.mbuf[cut:], s.pbuf[cut:]
+        return parts
+
     def _flush_rest(self, s: _Session) -> None:
         if len(s.buf) > SAMPLE_RATE * 0.3:
-            self._queue_chunk(s, s.buf, s.buf_start)
+            self._queue_chunk(s, s.buf, s.buf_start, self._cut_parts(s, None))
         s.buf = np.zeros(0, dtype=np.float32)
 
-    def _queue_chunk(self, s: _Session, audio: np.ndarray, start: int) -> None:
+    def _queue_chunk(self, s: _Session, audio: np.ndarray, start: int, parts: tuple | None = None) -> None:
         s.queued += 1
-        s.q.put((audio.copy(), start))
+        s.q.put((audio.copy(), start, None if parts is None else (parts[0].copy(), parts[1].copy())))
         self.emit("transcribe_progress", s.progress_text())
+
+    def _recognise(self, s: _Session, audio: np.ndarray, start: int, parts: tuple | None) -> str:
+        """One piece: its text, and its words (with where they were heard) added to the session's word list."""
+        loud = lambda a: len(a) and float(np.sqrt(np.mean(np.square(a)))) >= QUIET_RMS   # noqa: E731
+        fn = getattr(self.asr, "transcribe_words", None)
+        off = start / SAMPLE_RATE
+        if parts is not None and fn is not None and s.q.qsize() <= BEHIND:
+            m, p = parts
+            mic_on, pc_on = loud(m), loud(p)
+            if mic_on and pc_on:                                                    # both sides have sound: recognise each on its own
+                s.split_pieces += 1
+                _t, mw = fn(m)
+                _t, pw = fn(p)
+                text, ws, src = merge_tracks(mw, pw)
+                s.word_list += [(off + t, w) for t, w in ws]
+                s.word_src += src
+                return text
+            if not (mic_on or pc_on):
+                return ""
+            one, k = (m, MIC) if mic_on else (p, PC)                                # only one side has sound: that side alone
+            text, ws = fn(one)
+            s.word_list += [(off + t, w) for t, w in ws]
+            s.word_src += [k] * len(ws)
+            return text
+        if parts is not None:
+            s.mixed_pieces += 1
+        if not loud(audio):
+            return ""
+        if fn is not None:
+            text, ws = fn(audio)
+            s.word_list += [(off + t, w) for t, w in ws]
+            s.word_src += [MIXED] * len(ws)
+            return text
+        return self.asr.transcribe(audio)
 
     # ---------------------------------------------------------------- recognition ----
     def _work(self, s: _Session) -> None:
@@ -284,17 +386,9 @@ class Transcriber:
             item = s.q.get()
             if item is None:
                 break
-            audio, start = item
+            audio, start, parts = item
             try:
-                text = ""
-                if float(np.sqrt(np.mean(np.square(audio)))) >= QUIET_RMS:
-                    fn = getattr(self.asr, "transcribe_words", None)
-                    if fn is not None:
-                        text, ws = fn(audio)
-                        s.word_list += [(start / SAMPLE_RATE + t, w) for t, w in ws]
-                    else:
-                        text = self.asr.transcribe(audio)
-                    text = text.strip()
+                text = self._recognise(s, audio, start, parts).strip()
                 if text:
                     line = f"[{stamp(start / SAMPLE_RATE)}] {text}"
                     s.txt.write(line + "\n\n"); s.txt.flush()
@@ -309,9 +403,15 @@ class Transcriber:
         except Exception:                                                           # noqa: BLE001
             pass
         try:
-            (s.folder / "words.json").write_text(json.dumps({"words": [[round(t, 2), w] for t, w in s.word_list]}, ensure_ascii=False), "utf-8")
+            data = {"words": [[round(t, 2), w] for t, w in s.word_list]}
+            if any(k != MIXED for k in s.word_src) and len(s.word_src) == len(s.word_list):
+                data["src"] = s.word_src                                            # 0 = microphone, 1 = computer, 2 = the mix
+            (s.folder / "words.json").write_text(json.dumps(data, ensure_ascii=False), "utf-8")
         except OSError:
             pass
+        if s.mixed_pieces:
+            print(f"[transcribe] {s.split_pieces} piece(s) recognised as microphone + computer separately, {s.mixed_pieces} as the mix "
+                  f"(the recogniser was behind)", flush=True)
         self.emit("transcribe_done", {"folder": str(s.folder), "words": s.words, "minutes": s.elapsed / 60})
         if self.on_finished is not None:
             try:

@@ -346,3 +346,12 @@ def test_on_a_jetson_labels_and_notes_wait_until_the_next_recording_ends(setting
     ran.clear()
     eng._heavy_job(job)
     assert ran.is_set() and states[-1] == "recording + labels/notes"
+
+
+def test_transcribing_the_two_sides_separately_is_a_setting_that_needs_the_computers_sound(window):
+    assert window.stTransSep.isChecked() and window.stTransSep.isEnabled()
+    window.stTransPc.setChecked(False)
+    assert not window.stTransSep.isEnabled()
+    window.stTransPc.setChecked(True); window.stTransSep.setChecked(False)
+    window._apply_settings()
+    assert window.s.transcribe_separate is False and window.s.transcribe_pc_audio is True

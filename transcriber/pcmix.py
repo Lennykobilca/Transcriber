@@ -73,16 +73,17 @@ class PcMixer:
             self._origin = self.loop.now_index()
             self.aec._origin = self._origin
 
-    def push(self, mic: np.ndarray, arrived: float | None = None) -> list[np.ndarray]:
-        """Take one microphone block; returns the mixed blocks that are ready (in order)."""
+    def push(self, mic: np.ndarray, arrived: float | None = None, parts: bool = False) -> list:
+        """Take one microphone block; returns the mixed blocks that are ready (in order).  parts=True: (mixed, microphone, computer)
+        for every block instead, each side already at speaking level - for transcribing the two sides separately."""
         self.mark()
         a = self._origin + self._mic
         self._mic += len(mic)
         clean = self.aec.process(np.asarray(mic, dtype=np.float32)) if self.capturing else np.asarray(mic, dtype=np.float32)
         self._pending.append((clean, a, a + len(mic), self._clock() if arrived is None else arrived))
-        return self.ready()
+        return self.ready(parts=parts)
 
-    def ready(self, final: bool = False) -> list[np.ndarray]:
+    def ready(self, final: bool = False, parts: bool = False) -> list:
         out = []
         now = self._clock()
         while self._pending:
@@ -95,15 +96,16 @@ class PcMixer:
                 self.heard_pc = True
             m, p = self._mic_level(clean), self._pc_level(pc)
             self._keep(m, p)
-            out.append(np.clip(m + p, -1.0, 1.0).astype(np.float32))
+            mixed = np.clip(m + p, -1.0, 1.0).astype(np.float32)
+            out.append((mixed, m.astype(np.float32), p.astype(np.float32)) if parts else mixed)
         return out
 
-    def flush(self) -> list[np.ndarray]:
+    def flush(self, parts: bool = False) -> list:
         """Recording stopped: give the computer's sound a moment to catch up, then everything that is left."""
         t0 = time.monotonic()
         while self._pending and self.capturing and self.loop.written < self._pending[-1][2] and time.monotonic() - t0 < 1.5:
             time.sleep(0.05)
-        out = self.ready(final=True)
+        out = self.ready(final=True, parts=parts)
         self.stop()
         return out
 

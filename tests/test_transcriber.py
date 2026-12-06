@@ -697,3 +697,81 @@ def test_temperature_log_reads_the_zones_and_writes_one_line_a_minute(tmp_path, 
     lines = out.read_text().splitlines()
     assert lines[0] == thermal.HEADER.strip() and len(lines) == 3
     assert lines[1].split(",")[1:] == ["recording", "2026-12-04 10-00", "73.2", "71.5", "69.0", "1120", "1728", "306", ""]
+
+
+def test_your_voice_and_the_computers_sound_are_merged_phrase_by_phrase_and_echo_is_dropped():
+    from transcriber.transcribe import merge_tracks, MIC, PC
+    mic = [(1.0, "Hold"), (1.3, "on,"), (1.6, "is"), (1.9, "this"), (2.2, "working?"),
+           (5.2, "great"), (5.5, "video")]                                        # (this one repeats the speakers a moment later: echo)
+    pc = [(0.5, "The"), (0.8, "car"), (1.1, "has"), (1.4, "four"), (1.7, "hundred"), (2.0, "horsepower."),
+          (5.0, "Great"), (5.3, "video.")]
+    text, words, src = merge_tracks(mic, pc)
+    assert text == "The car has four hundred horsepower. Hold on, is this working? Great video."
+    assert src == [PC] * 6 + [MIC] * 5 + [PC] * 2
+    assert [t for t, _w in words] == [0.5, 0.8, 1.1, 1.4, 1.7, 2.0, 1.0, 1.3, 1.6, 1.9, 2.2, 5.0, 5.3]
+
+
+def test_talking_over_a_video_is_transcribed_from_the_microphone_on_its_own(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    from types import SimpleNamespace
+    from transcriber import transcribe as tr
+    from transcriber.pcmix import PcMixer
+    monkeypatch.setattr(tr, "TRANSCRIPTS_DIR", tmp_path)
+
+    class ASR:                                                                     # the microphone is positive, the computer negative:
+        def __init__(self): self.calls = []                                         # the mix of the two is about zero
+        def transcribe_words(self, a):
+            m = float(np.mean(a)); self.calls.append(m)
+            if m > 0.01: return "me talking.", [(0.2, "me"), (0.5, "talking.")]
+            if m < -0.01: return "the video.", [(0.1, "the"), (0.4, "video.")]
+            return "mush", [(0.0, "mush")]
+    asr = ASR()
+    loop = _FakeLoop(np.full(16000 * 10, -0.05, np.float32))
+    t = tr.Transcriber(asr, lambda k, v: None, keep_audio=True, max_minutes=0)
+    t.mixer_factory = lambda: PcMixer(SimpleNamespace(echo_strength=0.5), aec=SimpleNamespace(loop=loop, process=lambda m: m, _origin=None))
+    folder = t.start("call")
+    for _ in range(int(5 * 16000 / 512)):
+        t.feed(np.full(512, 0.05, np.float32)); loop.written += 512
+    t.stop()
+    for _ in range(100):
+        if (folder / "words.json").exists():
+            break
+        import time; time.sleep(0.05)
+    text = (folder / "transcript.txt").read_text("utf-8")
+    assert "the video. me talking." in text and "mush" not in text
+    data = json.loads((folder / "words.json").read_text("utf-8"))
+    assert data["src"] == [1, 1, 0, 0] and [w for _t, w in data["words"]] == ["the", "video.", "me", "talking."]
+    assert len(asr.calls) == 2                                                     # two passes, one per side
+
+
+def test_a_recogniser_that_falls_behind_goes_back_to_the_mix_and_a_silent_side_costs_nothing(tmp_path):
+    import numpy as np
+    from transcriber import transcribe as tr
+
+    class ASR:
+        def __init__(self): self.n = 0
+        def transcribe_words(self, a):
+            self.n += 1
+            return "w", [(0.0, "w")]
+    asr = ASR()
+    t = tr.Transcriber(asr, lambda k, v: None)
+    s = tr._Session(tmp_path, None, None)
+    loud, quiet = np.full(16000, 0.05, np.float32), np.zeros(16000, np.float32)
+    t._recognise(s, loud, 0, (loud, quiet))                                        # the computer is silent: one pass, microphone
+    assert asr.n == 1 and s.word_src == [tr.MIC]
+    t._recognise(s, loud, 0, (loud, loud))                                         # both talk: two passes
+    assert asr.n == 3 and s.split_pieces == 1
+    for _ in range(tr.BEHIND + 1):
+        s.q.put(None)                                                              # pieces piling up: back to one pass on the mix
+    t._recognise(s, loud, 0, (loud, loud))
+    assert asr.n == 4 and s.mixed_pieces == 1 and s.word_src[-1] == tr.MIXED
+
+
+def test_words_talked_over_keep_the_speaker_of_their_own_side():
+    from transcriber import diarize as dz
+    words = [(0.0, "a"), (1.0, "b"), (5.0, "c"), (5.2, "d"), (9.0, "e")]
+    src = [0, 0, 1, 0, 1]                                                          # "d" (you) was said while the video ("c") talked
+    spk = [1, 1, 2, 2, 2]                                                          # ...so the mix gave it the video's speaker
+    assert dz.fix_overlaps(words, spk, src) == [1, 1, 2, 1, 2]
+    assert dz.fix_overlaps(words, spk, None) == spk

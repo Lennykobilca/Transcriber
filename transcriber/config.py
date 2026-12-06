@@ -30,6 +30,8 @@ class Settings:
     transcribe_keep_audio: bool = True       # keep recording.wav next to the transcript
     transcribe_keep_transcript: bool = True  # False = keep only the notes: the transcript etc. are deleted once notes.md is written (never before)
     transcribe_pc_audio: bool = True         # also record the computer's own sound (the other people on a video call), mixed with the microphone
+    transcribe_separate: bool = True         # ...and recognise your microphone and the computer's sound separately, so you talking over the
+                                             # video / the caller isn't lost (only while both have sound; back to one pass if it falls behind)
     recordings_dir: str = ""                 # where new recordings are saved ("" = the "transcripts" folder next to settings.json); e.g. a OneDrive or Box folder
     postproc_threads: int = 0                # CPU threads for the speaker analysis: 0 = automatic. Not in the Settings screen - only for overriding it here
     notes_prompt_bullets: str = ""           # "" = the built-in prompt (see notes.py); otherwise your own: how each part of the conversation becomes bullet points

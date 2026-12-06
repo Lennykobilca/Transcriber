@@ -1330,6 +1330,12 @@ class MainWindow(QMainWindow):
                                     "written (the LLM is off, say) the transcript is kept.")
         self.stTransPc = QCheckBox("Also record the computer's sound (the other people on a video or phone call - speakers or headset)")
         self.stTransPc.setChecked(self.s.transcribe_pc_audio)
+        self.stTransSep = QCheckBox("Transcribe my voice and the computer's sound separately (so talking over a video or caller isn't lost)")
+        self.stTransSep.setChecked(self.s.transcribe_separate)
+        self.stTransSep.setToolTip("When you and the computer's sound talk at the same time, each is recognised on its own and the two are "
+                                   "merged in time order. Costs a second recognition pass only while both have sound; if the computer falls "
+                                   "behind it goes back to one pass by itself.")
+        self.stTransPc.toggled.connect(self.stTransSep.setEnabled); self.stTransSep.setEnabled(self.s.transcribe_pc_audio)
         self.stTransLabel = QCheckBox("Work out who is speaking (analysed while you record, so it is ready almost as soon as you stop)"); self.stTransLabel.setChecked(self.s.transcribe_label_speakers)
         self.stTransMethod = QComboBox()
         self.stTransMethod.addItem("Speaker detection: better (neural networks; more accurate)", "better")
@@ -1353,7 +1359,7 @@ class MainWindow(QMainWindow):
             nohk.setObjectName("hint"); nohk.setWordWrap(True); f2.addRow(nohk)
         f2.addRow("Microphone channel", self.stMicChan)
         f2.addRow("Save recordings to", saveRow)
-        f2.addRow("Recording stops by itself after", self.stTransMax); f2.addRow("Keep after each recording", self.stTransKeep); f2.addRow("", self.stTransPc)
+        f2.addRow("Recording stops by itself after", self.stTransMax); f2.addRow("Keep after each recording", self.stTransKeep); f2.addRow("", self.stTransPc); f2.addRow("", self.stTransSep)
         f2.addRow("", self.stTransLabel); f2.addRow("", self.stTransMethod); f2.addRow("", self.stTransNotes)     # (the number of speakers is on the Transcribe tab)
         v.addWidget(rec)
 
@@ -1475,6 +1481,7 @@ class MainWindow(QMainWindow):
         keep = self.stTransKeep.currentData()
         s.transcribe_keep_audio, s.transcribe_keep_transcript = keep == "all", keep != "notes"
         s.transcribe_pc_audio = self.stTransPc.isChecked()
+        s.transcribe_separate = self.stTransSep.isChecked()
         s.recordings_dir = self._saveTo
         mic, ch = s.mic_device or "", self.stMicChan.currentData()
         mic_changed = ch is not None and int(s.mic_channel.get(mic, -1)) != ch
